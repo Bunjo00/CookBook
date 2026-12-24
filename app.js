@@ -965,6 +965,14 @@ function detectMinutes(text) {
   const m = String(text).match(/(\d+(?:[.,]\d+)?)\s*(?:-|–|to)?\s*(?:\d+\s*)?(min|mins|minute|minutes|hr|hrs|hour|hours)\b/i);
   if (!m) return null; const n = parseFloat(m[1].replace(",", ".")); return /h/i.test(m[2]) ? n * 60 : n;
 }
+function shortStep(text) {
+  let t = String(text || "").replace(/\(.*?\)/g, " ")
+    .replace(/\s*(?:for|about|around|approx\.?|another|until|in)?\s*\d+(?:[.,]\d+)?\s*(?:-|–|to)?\s*\d*\s*(?:min|mins|minutes?|hrs?|hours?)\b\.?/gi, " ")
+    .replace(/\s+/g, " ").trim().replace(/[.,;:!]+$/, "");
+  const w = t.split(" ").filter(Boolean);
+  return (w.slice(0, 5).join(" ") + (w.length > 5 ? "…" : "")) || "Timer";
+}
+const timerName = (s) => (s && s.timer_label) || shortStep(s && s.text);
 async function renderRecipe(id) {
   let r = recipeById(id);
   if (!r) { if (!S.recipes.length) { try { await loadAll(); } catch {} r = recipeById(id); } if (!r) { toast("That recipe went missing 🥲"); return go("#/book"); } }
@@ -1012,7 +1020,7 @@ function drawRecipe(r, keepScroll) {
         </div>
         <div class="r-section">
           <h3>Steps</h3>
-          <ol class="steps">${(r.steps || []).map((s, k) => { const mins = s.timer_min || detectMinutes(s.text); return `<li><div><div class="step-txt">${esc(s.text)}</div>${mins ? `<button class="timer-btn" data-timer="${k}">⏱ ${fmtNum(mins)} min timer</button>` : ""}</div></li>`; }).join("") || `<li class="muted">No steps yet</li>`}</ol>
+          <ol class="steps">${(r.steps || []).map((s, k) => { const mins = s.timer_min || detectMinutes(s.text); return `<li><div><div class="step-txt">${esc(s.text)}</div>${mins ? `<button class="timer-btn" data-timer="${k}">⏱ ${fmtNum(mins)} min · ${esc(timerName(s))}</button>` : ""}</div></li>`; }).join("") || `<li class="muted">No steps yet</li>`}</ol>
         </div>
       </div>
       <div style="padding:0 24px 26px">
@@ -1049,7 +1057,7 @@ function drawRecipe(r, keepScroll) {
     const fav = t.closest("[data-fav]"); if (fav) return toggleFav(r.id);
     const vs = t.closest("[data-vserv]"); if (vs) { S.viewServ[r.id] = clamp(serv + +vs.dataset.vserv, 1, 99); return drawRecipe(r, true); }
     const ing = t.closest("[data-ing]"); if (ing) { const k = +ing.dataset.ing; checked.has(k) ? checked.delete(k) : checked.add(k); ing.classList.toggle("done"); return; }
-    const tm = t.closest("[data-timer]"); if (tm) { const s = r.steps[+tm.dataset.timer]; return addTimer(`${r.title} · step ${+tm.dataset.timer + 1}`, s.timer_min || detectMinutes(s.text)); }
+    const tm = t.closest("[data-timer]"); if (tm) { const s = r.steps[+tm.dataset.timer]; return addTimer(`${timerName(s)} · ${r.title}`, s.timer_min || detectMinutes(s.text)); }
     const nt = t.closest("[data-note]"); if (nt) return openNoteDesigner(r, R.notes.find((n) => n.id === nt.dataset.note));
     const ph = t.closest("[data-photo]"); if (ph) return openLightbox(R.media.find((m) => m.id === ph.dataset.photo), r);
     const pl = t.closest("[data-play]"); if (pl) return togglePlay(pl.dataset.play);
@@ -1314,7 +1322,7 @@ async function openCook(id) {
       <div class="cook-body"><div class="cook-card">
         ${i === 0 ? `<div class="n">first, gather everything ✨</div>
           <ul class="ing-list cook-ings">${(r.ingredients || []).map((g, k) => `<li data-ci="${k}"><span class="tick">✓</span><span class="txt"><b>${esc([scaleQty(g.qty, f), g.unit].filter(Boolean).join(" "))}</b> ${esc(g.name)}</span></li>`).join("")}</ul>`
-        : `<div class="n">step ${i}</div><div class="txt">${esc(s.text)}</div>${mins ? `<button class="btn" data-c="timer">⏱ Start ${fmtNum(mins)} min timer</button>` : ""}`}
+        : `<div class="n">step ${i}</div><div class="txt">${esc(s.text)}</div>${mins ? `<button class="btn" data-c="timer">⏱ Start "${esc(timerName(s))}" · ${fmtNum(mins)} min</button>` : ""}`}
       </div></div>
       <div class="cook-nav"><button class="btn soft" data-c="prev" ${i === 0 ? "disabled style='opacity:.4'" : ""}>‹ Back</button>
         ${i < steps.length ? `<button class="btn" data-c="next">Next ›</button>` : `<button class="btn" data-c="x">All done! 🎉</button>`}</div>`;
@@ -1326,7 +1334,7 @@ async function openCook(id) {
     if (c === "x") return go(`#/r/${r.id}`);
     if (c === "next" && cook.i < steps.length) { cook.i++; playFlutter(); draw(); }
     if (c === "prev" && cook.i > 0) { cook.i--; draw(); }
-    if (c === "timer") { const s = steps[cook.i - 1]; addTimer(`${r.title} · step ${cook.i}`, s.timer_min || detectMinutes(s.text)); }
+    if (c === "timer") { const s = steps[cook.i - 1]; addTimer(`${timerName(s)} · ${r.title}`, s.timer_min || detectMinutes(s.text)); }
   };
   let sx = null;
   el.addEventListener("pointerdown", (e) => (sx = e.clientX));
@@ -1357,7 +1365,7 @@ function drawTimers() {
     const p = t.done ? 1 : 1 - left / t.total, C = 2 * Math.PI * 17;
     return `<div class="timer ${t.done ? "done" : ""}" data-t="${esc(t.id)}">
       <div class="ring"><svg viewBox="0 0 40 40"><circle cx="20" cy="20" r="17" fill="none" stroke="${t.done ? "rgba(255,255,255,.4)" : "var(--chip)"}" stroke-width="4"/><circle cx="20" cy="20" r="17" fill="none" stroke="${t.done ? "#fff" : "var(--accent)"}" stroke-width="4" stroke-linecap="round" stroke-dasharray="${C}" stroke-dashoffset="${C * (1 - p)}"/></svg>${t.done ? "🔔" : "⏱"}</div>
-      <div><div class="t-time">${t.done ? "Ready!" : fmtTime(left)}</div><div class="t-label">${esc(t.label)}</div></div>
+      <div><div class="t-time">${t.done ? "Ready!" : fmtTime(left)}</div><div class="t-label" data-tren="${esc(t.id)}" title="Tap to rename">${esc(t.label)} ✎</div></div>
       ${t.done ? "" : `<button class="t-btn" data-tp="${esc(t.id)}" aria-label="Pause">${t.paused != null ? "▶" : "❚❚"}</button><button class="t-btn" data-tplus="${esc(t.id)}" aria-label="Add a minute">+1</button>`}
       <button class="t-btn" data-tx="${esc(t.id)}" aria-label="Dismiss">✕</button></div>`;
   }).join("");
@@ -1372,6 +1380,8 @@ setInterval(() => {
   if (changed) saveTimers(); drawTimers();
 }, 500);
 document.addEventListener("click", (e) => {
+  const rn = e.target.closest("[data-tren]");
+  if (rn) { const t = timers.find((y) => y.id === rn.dataset.tren); if (!t) return; const v = prompt("Name this timer", t.label); if (v != null && v.trim()) { t.label = v.trim(); saveTimers(); drawTimers(); } return; }
   const x = e.target.closest("[data-tx]"), p = e.target.closest("[data-tp]"), pl = e.target.closest("[data-tplus]");
   if (!x && !p && !pl) return;
   const id = (x || p || pl).dataset.tx || (x || p || pl).dataset.tp || (x || p || pl).dataset.tplus;
@@ -1454,8 +1464,13 @@ function parseBookText(text) {
     if (state === "steps") {
       let t = numbered ? numbered[2] : line.replace(/^[-•*◦▪]\s+/, "");
       let timer = null; const tm = t.match(/\(\s*⏱\s*([^)]+)\)\s*$/);
-      if (tm) { timer = (parseMinutes(tm[1]) ?? parseFloat(tm[1])) || null; t = t.replace(tm[0], "").trim(); }
-      if (t) out.steps.push({ text: t, timer_min: timer });
+      let label = "";
+      if (tm) {
+        timer = (parseMinutes(tm[1]) ?? parseFloat(tm[1])) || null;
+        label = tm[1].replace(/^\s*[\d.,]+\s*(?:minutes|minute|mins|min|hours|hour|hrs|hr|h|m)?\s*/i, "").replace(/^[–—·|:,\-]\s*/, "").trim();
+        t = t.replace(tm[0], "").trim();
+      }
+      if (t) out.steps.push(label ? { text: t, timer_min: timer, timer_label: label } : { text: t, timer_min: timer });
     }
   }
   out.description = desc.join("\n");
@@ -1476,7 +1491,7 @@ function recipeToText(r) {
   const steps = (r.steps || []).filter((s) => s.text);
   if (steps.length) {
     L.push(""); L.push("Steps");
-    steps.forEach((s, k) => L.push(`${k + 1}. ${s.text}${s.timer_min && !detectMinutes(s.text) ? ` (⏱ ${fmtNum(s.timer_min)} min)` : ""}`));
+    steps.forEach((s, k) => L.push(`${k + 1}. ${s.text}${s.timer_min && (s.timer_label || !detectMinutes(s.text)) ? ` (⏱ ${fmtNum(s.timer_min)} min${s.timer_label ? " · " + s.timer_label : ""})` : ""}`));
   }
   return L.join("\n");
 }
@@ -1510,6 +1525,7 @@ function openBookWriter(r, draft, carriedBlob) {
     <div class="bw-top">
       <button class="icon-btn" data-bw="close" aria-label="Close">✕</button>
       <div class="bw-title">${r ? "Editing" : "Writing"} in the book ✍️</div>
+      <span class="grow-sp"></span>
       <button class="icon-btn" data-bw="timer" aria-label="Kitchen timer">${TIMER_ICON}</button>
       <button class="btn soft small bw-form" data-bw="form" title="Use the form instead">📋 Form</button>
       <button class="btn small" data-bw="save">${r ? "Save" : "Add to book"} 📖</button>
@@ -1521,9 +1537,15 @@ function openBookWriter(r, draft, carriedBlob) {
           <div class="bw-hint hand muted">write it like on paper ✨</div>
         </div>
         <textarea class="bw-text font-${font}" id="bw-text" spellcheck="true" autocapitalize="sentences" placeholder="${esc(BOOK_EXAMPLE)}">${esc(text)}</textarea>
-        <div class="bw-helpers">
-          <button data-ins="ingredients">＋ Ingredients</button><button data-ins="steps">＋ Steps</button><button data-ins="serves">＋ Serves</button><button data-ins="time">＋ Time</button><button data-ins="tag">＋ #tag</button>
-          <button data-bw="font" class="bw-font" title="Change writing">Aa</button>
+        <div class="bw-tabs-wrap">
+          <div class="bw-panel" id="bw-panel"></div>
+          <div class="bw-tabs" role="tablist">
+            <button data-tab="write" class="sel" role="tab">✍️<span>Write</span></button>
+            <button data-tab="timer" role="tab">⏱<span>Timer</span><i id="tc-timer"></i></button>
+            <button data-tab="note" role="tab">📝<span>Note</span><i id="tc-note"></i></button>
+            <button data-tab="voice" role="tab">🎙️<span>Voice</span><i id="tc-voice"></i></button>
+            <button data-tab="photo" role="tab">📷<span>Photos</span><i id="tc-photo"></i></button>
+          </div>
         </div>
       </section>
       <section class="bpage bpage-preview">
@@ -1532,6 +1554,7 @@ function openBookWriter(r, draft, carriedBlob) {
         <div class="bw-found" id="bw-found"></div>
         <div id="bw-kws"></div>
         <div id="bw-timers" class="bw-timers"></div>
+        <div id="bw-pending"></div>
         <div class="bw-tip muted">Tip: first line is the name. Lines with amounts become ingredients, numbered lines become steps, and any step with minutes gets a timer. Write "Serves 4 · Prep 10 min" for times.</div>
       </section>
     </div>
@@ -1561,8 +1584,8 @@ function openBookWriter(r, draft, carriedBlob) {
     ].join("");
     const kws = recipeKeywords(parsed).filter((k) => !STAPLES.has(k));
     $("#bw-kws", el).innerHTML = kws.length ? `<div class="bw-sub">🔎 key ingredients it found</div><div class="kw-row center">${kws.map((k) => `<span class="kw">${kwEmoji(k)} ${esc(k)}</span>`).join("")}</div>` : "";
-    const tms = parsed.steps.map((st, k) => ({ k, m: st.timer_min || detectMinutes(st.text), t: st.text })).filter((x) => x.m);
-    $("#bw-timers", el).innerHTML = tms.length ? `<div class="bw-sub">⏱ timers it found</div>${tms.map((x) => `<button class="bw-timer" data-tstart="${x.k}"><b>${fmtNum(x.m)} min</b><span>step ${x.k + 1} · ${esc(x.t.slice(0, 38))}${x.t.length > 38 ? "…" : ""}</span><i>start ▸</i></button>`).join("")}` : "";
+    const tms = parsed.steps.map((st, k) => ({ k, m: st.timer_min || detectMinutes(st.text), t: timerName(st) })).filter((x) => x.m);
+    $("#bw-timers", el).innerHTML = tms.length ? `<div class="bw-sub">⏱ timers it found</div>${tms.map((x) => `<button class="bw-timer" data-tstart="${x.k}"><b>${fmtNum(x.m)} min</b><span>“${esc(x.t)}” · step ${x.k + 1}</span><i>start ▸</i></button>`).join("")}` : "";
   };
   drawJars(); preview();
   // gently flip the preview card back and forth so both sides are visible
@@ -1578,12 +1601,128 @@ function openBookWriter(r, draft, carriedBlob) {
     ta.value = before + pre + snippet + after; const c = (before + pre + snippet).length;
     ta.focus(); ta.setSelectionRange(c, c); preview(); if (!r) local.set(draftKey, ta.value);
   };
-  const close = () => { clearInterval(flipTimer); el.remove(); document.body.style.overflow = ""; document.removeEventListener("keydown", onKey); };
+  /* ---- journal tabs: write / timer / note / voice / photos ---- */
+  const pending = { notes: [], memos: [], photos: [] };
+  let tab = "write", noteStyleSel = { ...NOTE_DEFAULT, ...local.get("lastNoteStyle", {}) }, rec = null;
+  const lineBounds = () => {
+    const v = ta.value, pos = ta.selectionStart ?? v.length;
+    const start = v.lastIndexOf("\n", pos - 1) + 1; let end = v.indexOf("\n", pos); if (end < 0) end = v.length;
+    return { start, end, text: v.slice(start, end) };
+  };
+  const TAG_RE = /\s*\(\s*⏱[^)]*\)\s*$/;
+  const setLineTimer = (m) => {
+    const { start, end, text } = lineBounds();
+    const clean = text.replace(TAG_RE, "");
+    if (m && !clean.trim()) { toast("Put the cursor on a step line first ✍️"); return; }
+    const nm = ($("#bp-tname", el)?.value || "").trim().replace(/[()]/g, "");
+    const auto = shortStep(clean.replace(/^\s*(?:step\s*)?\d{1,2}\s*[.)\]:-]\s+/i, ""));
+    const line = clean + (m ? ` (⏱ ${fmtNum(m)} min${nm && nm !== auto ? " · " + nm : ""})` : "");
+    ta.value = ta.value.slice(0, start) + line + ta.value.slice(end);
+    const c = start + line.length; ta.focus(); ta.setSelectionRange(c, c);
+    preview(); if (!r) local.set(draftKey, ta.value); drawPanel(); playPop();
+    toast(m ? `⏱ ${fmtNum(m)} min timer added to that step` : "Timer removed");
+  };
+  const drawCounts = () => {
+    const tl = (ta.value.match(/\(\s*⏱/g) || []).length;
+    const set = (id, n) => { const i = $("#" + id, el); if (i) { i.textContent = n || ""; i.classList.toggle("on", !!n); } };
+    set("tc-timer", tl); set("tc-note", pending.notes.length); set("tc-voice", pending.memos.length); set("tc-photo", pending.photos.length);
+    const parts = [pending.notes.length && `📝 ${pending.notes.length} note${pending.notes.length > 1 ? "s" : ""}`, pending.memos.length && `🎙️ ${pending.memos.length} voice memo${pending.memos.length > 1 ? "s" : ""}`, pending.photos.length && `📷 ${pending.photos.length} photo${pending.photos.length > 1 ? "s" : ""}`].filter(Boolean);
+    const pe = $("#bw-pending", el); if (pe) pe.innerHTML = parts.length ? `<div class="bw-sub">📎 saved with the recipe</div><div class="kw-row center">${parts.map((x) => `<span class="kw">${x}</span>`).join("")}</div>` : "";
+  };
+  const drawPanel = () => {
+    $$(".bw-tabs [data-tab]", el).forEach((b) => b.classList.toggle("sel", b.dataset.tab === tab));
+    const P = $("#bw-panel", el); let h = "";
+    if (tab === "write") h = `<div class="bw-helpers">
+        <button data-ins="ingredients">＋ Ingredients</button><button data-ins="steps">＋ Steps</button><button data-ins="serves">＋ Serves</button><button data-ins="time">＋ Time</button><button data-ins="tag">＋ #tag</button>
+        <button data-bw="font" class="bw-font" title="Change writing">Aa</button></div>`;
+    if (tab === "timer") {
+      const { text } = lineBounds(); const has = text.match(/\(\s*⏱\s*([^)]*)\)/);
+      const shown = text.replace(TAG_RE, "").trim();
+      const lineTxt = shown.replace(/^\s*(?:step\s*)?\d{1,2}\s*[.)\]:-]\s+/i, "");
+      const curLabel = has ? has[1].replace(/^\s*[\d.,]+\s*(?:minutes|minute|mins|min|hours|hour|hrs|hr|h|m)?\s*/i, "").replace(/^[–—·|:,\-]\s*/, "").trim() : "";
+      const nameVal = curLabel || (lineTxt ? shortStep(lineTxt) : "");
+      h = `<div class="bp-name"><span>🏷️ name</span><input class="input" id="bp-tname" maxlength="30" placeholder="e.g. pasta water, dough resting" value="${esc(nameVal)}"></div>
+        <div class="bp-row"><div class="bp-line">${shown ? `on: <b>${esc(shown.slice(0, 60))}${shown.length > 60 ? "…" : ""}</b>` : `<span class="muted">tap a step line in the page, then pick a time</span>`}${has ? ` <span class="kw have">⏱ ${esc(has[1])}</span>` : ""}</div></div>
+        <div class="bp-chips">${[1, 2, 3, 5, 8, 10, 12, 15, 20, 25, 30, 45, 60].map((m) => `<button data-settimer="${m}">${m}<small>min</small></button>`).join("")}</div>
+        <div class="row wrap" style="margin-top:8px"><input class="input" id="bp-min" type="number" min="1" inputmode="numeric" placeholder="other" style="width:90px"><button class="btn soft small" id="bp-min-go">Add</button>
+          ${has ? `<button class="btn ghost small" data-settimer="0">✕ remove</button>` : ""}<span class="grow"></span><button class="btn ghost small" data-bw="timer">▶ start one now</button></div>`;
+    }
+    if (tab === "note") {
+      const pres = notePresetsAll().slice(0, 12);
+      h = `<div class="preset-strip compact">${pres.map((p) => `<button class="preset-tile ${JSON.stringify(p.style) === JSON.stringify(noteStyleSel) ? "sel" : ""}" data-npreset="${esc(p.id)}" title="${esc(p.name)}"><div class="preset-mini">${noteCardHTML({ ...p.style, size: "m" }, "yum!")}</div></button>`).join("")}</div>
+        <div class="row" style="align-items:flex-end;gap:8px"><textarea class="input grow" id="bp-note" rows="2" placeholder="a little note… e.g. less sugar next time"></textarea><button class="btn small" id="bp-note-add">📌 Pin</button></div>
+        ${pending.notes.length ? `<div class="bp-list">${pending.notes.map((n, k) => `<div class="bp-mini-note">${noteCardHTML({ ...n.style, size: "s", tilt: false }, n.body)}<button class="bp-x" data-pdel="notes:${k}" aria-label="Remove">✕</button></div>`).join("")}</div>` : ""}
+        ${r && R.id === r.id && R.notes.length ? `<div class="muted bp-small">This recipe already has ${R.notes.length} note${R.notes.length > 1 ? "s" : ""}. Open the recipe to edit them.</div>` : ""}`;
+    }
+    if (tab === "voice") {
+      h = rec ? `<div class="recorder"><span class="rec-dot"></span><span class="rec-time" id="bp-rec-time">0:00</span><span class="muted grow">recording…</span><button class="btn small" id="bp-rec-stop">Stop</button><button class="btn ghost small" id="bp-rec-cancel">Cancel</button></div>`
+        : `<button class="btn soft" id="bp-rec">🎙️ Record a voice memo</button>`;
+      h += pending.memos.length ? `<div class="bp-list col">${pending.memos.map((m, k) => `<div class="bp-memo"><button class="play" data-pplay="${k}" aria-label="Play">${ICON.play}</button><span class="hand grow">${esc(m.caption || "voice memo")}</span><span class="muted">${fmtTime(m.duration)}</span><button class="bp-x" data-pdel="memos:${k}" aria-label="Remove">✕</button></div>`).join("")}</div>` : "";
+    }
+    if (tab === "photo") {
+      h = `<div class="bp-list">${pending.photos.map((ph, k) => `<div class="bp-photo"><img src="${esc(ph.url)}" alt=""><button class="bp-x" data-pdel="photos:${k}" aria-label="Remove">✕</button></div>`).join("")}<button class="add-tile bp-add" id="bp-photo-add"><div><span>＋</span>photos</div></button></div>
+        <div class="muted bp-small">${!coverPreview && !base.cover_path ? "The first photo becomes the cover. " : ""}They're added to the recipe's photo album when you save.</div>`;
+    }
+    P.innerHTML = h; drawCounts();
+  };
+  const pickFiles = () => new Promise((res) => { const i = document.createElement("input"); i.type = "file"; i.accept = "image/*"; i.multiple = true; i.onchange = () => res([...i.files]); i.click(); });
+  const startRec = async () => {
+    const mime = pickAudioMime();
+    if (mime === null || !navigator.mediaDevices?.getUserMedia) return toast("Voice memos aren't supported in this browser 🙈");
+    let stream; try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); } catch { return toast("Microphone permission is needed 🎙️"); }
+    const mr = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined), chunks = [], t0 = Date.now();
+    rec = { mr, stream, cancelled: false };
+    mr.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+    rec.tick = setInterval(() => { const s = (Date.now() - t0) / 1000; const te = $("#bp-rec-time", el); if (te) te.textContent = fmtTime(s); if (s > 300) mr.stop(); }, 250);
+    mr.onstop = () => {
+      clearInterval(rec.tick); stream.getTracks().forEach((t) => t.stop()); const cancelled = rec.cancelled; rec = null;
+      if (cancelled) return drawPanel();
+      const blob = new Blob(chunks, { type: (mr.mimeType || mime || "audio/webm").split(";")[0] });
+      const caption = prompt("Name this voice memo (optional)", "") || "";
+      pending.memos.push({ blob, caption, duration: Math.round((Date.now() - t0) / 1000), url: URL.createObjectURL(blob) });
+      drawPanel(); toast("Voice memo added 🎙️");
+    };
+    mr.start(250); drawPanel();
+  };
+  let tabAudio = null;
+  el.addEventListener("click", async (e) => {
+    const t = e.target;
+    const tb = t.closest("[data-tab]"); if (tb) { tab = tb.dataset.tab; drawPanel(); return; }
+    const st = t.closest("[data-settimer]"); if (st) return setLineTimer(+st.dataset.settimer);
+    if (t.closest("#bp-min-go")) return setLineTimer(parseFloat($("#bp-min", el).value));
+    const np = t.closest("[data-npreset]"); if (np) { const p = notePresetsAll().find((x) => x.id === np.dataset.npreset); if (p) { noteStyleSel = { ...NOTE_DEFAULT, ...p.style }; drawPanel(); } return; }
+    if (t.closest("#bp-note-add")) { const b = $("#bp-note", el).value.trim(); if (!b) return toast("Write a little note first ✍️"); pending.notes.push({ body: b, style: { ...noteStyleSel } }); local.set("lastNoteStyle", noteStyleSel); playPop(); drawPanel(); return; }
+    if (t.closest("#bp-rec")) return startRec();
+    if (t.closest("#bp-rec-stop")) return rec?.mr.stop();
+    if (t.closest("#bp-rec-cancel")) { if (rec) { rec.cancelled = true; rec.mr.stop(); } return; }
+    const pp = t.closest("[data-pplay]"); if (pp) { const m = pending.memos[+pp.dataset.pplay]; tabAudio?.pause(); tabAudio = new Audio(m.url); tabAudio.play().catch(() => {}); return; }
+    if (t.closest("#bp-photo-add")) {
+      const files = await pickFiles(); if (!files.length) return;
+      for (const f of files) { const blob = await compressImage(f); pending.photos.push({ blob, url: URL.createObjectURL(blob) }); }
+      if (!coverPreview && !base.cover_path && pending.photos.length) { coverPreview = pending.photos[0].url; $("[data-bw=photo]", el).innerHTML = `<img src="${esc(coverPreview)}" alt="">`; preview(); }
+      drawPanel(); return;
+    }
+    const pd = t.closest("[data-pdel]"); if (pd) { const [kind, k] = pd.dataset.pdel.split(":"); pending[kind].splice(+k, 1); drawPanel(); return; }
+  });
+  ["keyup", "click", "select"].forEach((ev) => ta.addEventListener(ev, () => { if (tab === "timer") drawPanel(); }));
+  ta.addEventListener("input", drawCounts);
+  drawPanel();
+  const flushPending = async (saved) => {
+    let fails = 0, firstPhoto = null;
+    for (const ph of pending.photos) { try { const m = await S.store.addMedia(saved.id, "photo", ph.blob); firstPhoto = firstPhoto || m.path; } catch (e) { fails++; } }
+    for (const n of pending.notes) { try { await S.store.addNote({ recipe_id: saved.id, body: n.body, color: "custom", style: n.style }); } catch (e) { fails++; } }
+    for (const m of pending.memos) { try { await S.store.addMedia(saved.id, "voice", m.blob, { caption: m.caption, duration_sec: m.duration }); } catch (e) { fails++; } }
+    if (!saved.cover_path && firstPhoto) { try { const up = await S.store.saveRecipe({ ...saved, cover_path: firstPhoto }); Object.assign(saved, up); } catch {} }
+    if (fails) toast(`${fails} item${fails > 1 ? "s" : ""} couldn't be saved 😢`);
+  };
+  const hasPending = () => pending.notes.length + pending.memos.length + pending.photos.length > 0;
+
+  const close = () => { clearInterval(flipTimer); if (rec) { rec.cancelled = true; rec.mr.stop(); } tabAudio?.pause(); el.remove(); document.body.style.overflow = ""; document.removeEventListener("keydown", onKey); };
   const onKey = (e) => { if (e.key === "Escape") tryClose(); };
   document.addEventListener("keydown", onKey);
   const tryClose = () => {
     const changed = ta.value.trim() !== (r ? recipeToText(r) : "").trim();
-    if (r && changed && !confirm("Close without saving your changes?")) return;
+    if (((r && changed) || hasPending()) && !confirm("Close without saving? Your new notes, voice memos and photos here would be lost.")) return;
     close(); // new recipes keep their draft automatically
   };
   const toBase = () => {
@@ -1600,7 +1739,7 @@ function openBookWriter(r, draft, carriedBlob) {
     if (ins === "serves") return insert("Serves 2 · Prep 10 min · Cook 20 min\n");
     if (ins === "time") return insert("Prep 10 min · Cook 20 min\n");
     if (ins === "tag") return insert("#");
-    const ts = t.closest("[data-tstart]"); if (ts) { const st = parsed.steps[+ts.dataset.tstart]; return addTimer(`${parsed.title || "Recipe"} · step ${+ts.dataset.tstart + 1}`, st.timer_min || detectMinutes(st.text)); }
+    const ts = t.closest("[data-tstart]"); if (ts) { const st = parsed.steps[+ts.dataset.tstart]; return addTimer(`${timerName(st)} · ${parsed.title || "Recipe"}`, st.timer_min || detectMinutes(st.text)); }
     const a = t.closest("[data-bw]")?.dataset.bw; if (!a) return;
     if (a === "close") return tryClose();
     if (a === "timer") return openQuickTimer(parsed.title || "Kitchen timer");
@@ -1623,9 +1762,9 @@ function openBookWriter(r, draft, carriedBlob) {
       try {
         const oldCover = r?.cover_path;
         if (coverBlob) d.cover_path = await S.store.uploadFile(coverBlob, "covers");
-        delete d.description_extra;
         const saved = await S.store.saveRecipe(d);
         if (oldCover && oldCover !== saved.cover_path && oldCover.startsWith("covers/")) S.store.removeFile(oldCover).catch(() => {});
+        if (hasPending()) { btn.textContent = "Adding extras…"; await flushPending(saved); }
         const idx = S.recipes.findIndex((x) => x.id === saved.id); if (idx >= 0) S.recipes[idx] = saved; else S.recipes.unshift(saved);
         if (!r) local.set(draftKey, "");
         await refreshUrls(); close(); playFlutter(); toast(r ? "Saved ✨" : "Added to the book 📖💕");
