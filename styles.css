@@ -883,3 +883,4 @@ body.on-book #timers { bottom: calc(96px + var(--safe-bottom)); }
 .invite-link { font-size: .75rem; word-break: break-all; margin-top: 8px; user-select: all; -webkit-user-select: all; }
 .mini-details { padding: 10px 0; border-bottom: 1.5px dashed var(--chip); }
 .mini-details summary { cursor: pointer; font-weight: 800; }
+.memo .meta .memo-by { font-weight: 800; color: var(--accent-deep); }

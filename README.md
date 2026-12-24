@@ -40,6 +40,7 @@ It works on phones and computers. On a phone, open the site and tap **Share → 
 1. Open the cookbook and sign in yourself first. Type any email and password and tap **Let me in**. That one button works for both new and returning people.
 2. Go to **Settings → Account → 💌 Share invite link** and send her the link.
 3. She taps it, picks an email and password, and she's in. She never has to type a code.
+4. The first time, each of you picks a name and an emoji, like **— Sille 🍓**. That signature shows on your notes, voice memos and recipes, so you can tell who wrote what. You can change it in **Settings → Account → My signature**.
 
 Other options in **Settings → Account**:
 - **Book code:** change it if an invite link ever ends up somewhere it shouldn't. Old links stop working, and people already inside stay in.

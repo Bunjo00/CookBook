@@ -187,3 +187,18 @@ revoke all on function public.cb_get_code() from public, anon;
 revoke all on function public.cb_set_code(text) from public, anon;
 grant execute on function public.cb_get_code() to authenticated;
 grant execute on function public.cb_set_code(text) to authenticated;
+
+-- Names shown on notes, voice memos and recipes ("— Sille 💕")
+create table if not exists public.cb_profiles (
+  user_id    uuid primary key references auth.users(id) on delete cascade default auth.uid(),
+  name       text not null,
+  emoji      text default '💕',
+  updated_at timestamptz not null default now()
+);
+alter table public.cb_profiles enable row level security;
+create policy cb_profiles_read on public.cb_profiles for select to authenticated
+  using ((select public.cb_is_member()));
+create policy cb_profiles_insert on public.cb_profiles for insert to authenticated
+  with check (user_id = (select auth.uid()) and (select public.cb_is_member()));
+create policy cb_profiles_update on public.cb_profiles for update to authenticated
+  using (user_id = (select auth.uid())) with check (user_id = (select auth.uid()));

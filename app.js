@@ -295,6 +295,9 @@ class SupaStore {
   async setCode(code) { return this.ok(await this.sb.rpc("cb_set_code", { new_code: code })); }
   async signOut() { await this.sb.auth.signOut(); }
   email() { return this.session?.user?.email || ""; }
+  myId() { return this.session?.user?.id || ""; }
+  async listProfiles() { return this.ok(await this.sb.from("cb_profiles").select("*")); }
+  async saveProfile(name, emoji) { return this.ok(await this.sb.from("cb_profiles").upsert({ user_id: this.myId(), name, emoji, updated_at: nowISO() }).select().single()); }
   async getSettings() { const d = this.ok(await this.sb.from("cb_settings").select("data").eq("id", 1).maybeSingle()); return d?.data || {}; }
   async saveSettings(data) { this.ok(await this.sb.from("cb_settings").upsert({ id: 1, data, updated_at: nowISO() })); }
   async listJars() { return this.ok(await this.sb.from("cb_jars").select("*").order("sort").order("created_at")); }
@@ -374,12 +377,19 @@ function updateSettings(patch) {
 async function loadAll() {
   const [settings, jars, recipes] = await Promise.all([S.store.getSettings(), S.store.listJars(), S.store.listRecipes()]);
   S.settings = { ...DEFAULT_SETTINGS, ...settings }; S.jars = jars; S.recipes = recipes;
+  await loadPeople();
   await refreshUrls(); S.lastLoad = Date.now(); applyTheme(true);
 }
 async function refreshUrls(extra = []) {
   const paths = [S.settings.coverPhoto, ...S.jars.map((j) => j.image_path), ...S.recipes.map((r) => r.cover_path), ...extra].filter(Boolean);
   try { Object.assign(S.urls, await S.store.urlsFor(paths)); } catch (e) { console.warn(e); }
 }
+async function loadPeople() {
+  S.people = {};
+  if (!S.store.listProfiles) return;
+  try { (await S.store.listProfiles()).forEach((p) => (S.people[p.user_id] = p)); } catch (e) { console.warn(e); }
+}
+function byLine(uid) { const p = uid && S.people?.[uid]; return p ? `— ${p.name} ${p.emoji || ""}`.trim() : ""; }
 const jarById = (id) => S.jars.find((j) => j.id === id);
 const recipeById = (id) => S.recipes.find((r) => r.id === id);
 
@@ -573,6 +583,32 @@ function renderJoin(msg = "") {
     catch (err) { renderJoin(friendlyAuthError(err)); }
   };
 }
+function renderName() {
+  currentView = "auth";
+  const ld = $("#loading"); if (ld) ld.remove();
+  const EM = ["💕", "🍓", "🧁", "🌸", "🐰", "🧸", "⭐", "🍵", "🔥", "🍕", "👨‍🍳", "👩‍🍳"];
+  let emoji = "💕";
+  app().innerHTML = `
+  <div class="auth-wrap"><div class="auth-card view-enter">
+    <div class="big-emoji">✍️</div>
+    <h1>What should we call you?</h1>
+    <div class="muted">This little signature goes on your notes, voice memos and recipes.</div>
+    <form id="name-form">
+      <label class="field"><span>Your name</span><input name="name" maxlength="20" required autocomplete="given-name" placeholder="e.g. Sille"></label>
+      <div class="field"><span>Your little emoji</span><div class="pick-grid">${EM.map((e) => `<button type="button" class="swatch sticker ${e === emoji ? "sel" : ""}" data-em="${e}">${e}</button>`).join("")}</div></div>
+      <div class="hand muted" id="sig-prev" style="font-size:1.4rem;text-align:center;margin:4px 0 10px">— you 💕</div>
+      <button class="btn" type="submit">That's me ✨</button>
+    </form>
+  </div></div>`;
+  const f = $("#name-form"), prev = () => ($("#sig-prev").textContent = `— ${f.name.value.trim() || "you"} ${emoji}`);
+  f.oninput = prev;
+  f.onclick = (e) => { const b = e.target.closest("[data-em]"); if (!b) return; emoji = b.dataset.em; $$("[data-em]", f).forEach((x) => x.classList.toggle("sel", x === b)); prev(); };
+  f.onsubmit = async (e) => {
+    e.preventDefault(); const name = f.name.value.trim(); if (!name) return;
+    try { const p = await S.store.saveProfile(name, emoji); S.people[p.user_id] = p; startApp(); }
+    catch (err) { toast("Couldn't save 😢 " + (err.message || "")); }
+  };
+}
 async function afterLogin() {
   try {
     if (S.store.kind === "supabase" && !(await S.store.isMember())) {
@@ -581,7 +617,9 @@ async function afterLogin() {
       else return renderJoin(inv ? "That invite link has expired, ask for a new one 💌" : "");
     }
     local.set("invite", "");
-    await loadAll(); startApp();
+    await loadAll();
+    if (S.store.kind === "supabase" && !S.people[S.store.myId()]) return renderName();
+    startApp();
   } catch (e) { console.error(e); renderAuth(friendlyAuthError(e)); }
 }
 
@@ -832,6 +870,7 @@ function drawRecipe(r, keepScroll) {
         ${r.description ? `<p class="desc">${esc(r.description)}</p>` : ""}
         <div class="row wrap">
           ${jar ? `<span class="chip">${esc(jar.emoji)} ${esc(jar.name)}</span>` : ""}
+          ${byLine(r.created_by) ? `<span class="chip">✍️ added by ${esc(byLine(r.created_by).replace(/^— /, ""))}</span>` : ""}
           ${r.prep_min ? `<span class="chip">🥣 prep ${r.prep_min} min</span>` : ""}
           ${r.cook_min ? `<span class="chip">🔥 cook ${r.cook_min} min</span>` : ""}
           ${(r.tags || []).map((t) => `<span class="chip">#${esc(t)}</span>`).join("")}
@@ -860,7 +899,7 @@ function drawRecipe(r, keepScroll) {
           </div></div>
         <div class="r-section"><h3>Little notes 📝</h3>
           <div class="notes">
-            ${R.notes.map((n, k) => noteCardHTML(noteStyle(n), n.body, { meta: timeAgo(n.updated_at || n.created_at), attrs: `data-note="${esc(n.id)}" role="button" tabindex="0" aria-label="Edit note"`, k })).join("")}
+            ${R.notes.map((n, k) => noteCardHTML(noteStyle(n), n.body, { meta: [byLine(n.created_by), timeAgo(n.updated_at || n.created_at)].filter(Boolean).join(" · "), attrs: `data-note="${esc(n.id)}" role="button" tabindex="0" aria-label="Edit note"`, k })).join("")}
             <button class="add-tile note-add" data-act="new-note"><div><span>＋</span>new note</div></button>
           </div></div>
         <div style="text-align:center;margin-top:30px"><button class="btn ghost small" data-act="delete">🗑 Delete this recipe</button></div>
@@ -965,7 +1004,7 @@ function openNoteDesigner(r, note) {
     </div>
     <div class="sheet-foot">${isNew ? "" : `<button class="btn ghost" id="dz-del" style="margin-right:auto">🗑 Delete</button>`}<button class="btn ghost" data-x>Cancel</button><button class="btn" id="dz-save">${isNew ? "Stick it 📌" : "Save note"}</button></div>`);
   el.classList.add("wide");
-  const drawPreview = () => { $("#dz-stage", el).innerHTML = noteCardHTML(st, body, { meta: isNew ? "just now" : timeAgo(note.updated_at || note.created_at), placeholder: "your note shows up here ✨" }); };
+  const drawPreview = () => { $("#dz-stage", el).innerHTML = noteCardHTML(st, body, { meta: [byLine(isNew ? S.store.myId?.() : note.created_by), isNew ? "just now" : timeAgo(note.updated_at || note.created_at)].filter(Boolean).join(" · "), placeholder: "your note shows up here ✨" }); };
   const sw = (list, key, cls = "swatch") => list.map((c) => `<button class="${cls} ${st[key] === c ? "sel" : ""}" data-set="${key}" data-val="${esc(c)}" style="background:${esc(c)}" aria-label="${esc(c)}"></button>`).join("");
   const seg = (obj, key, label = (v) => v) => `<div class="seg">${Object.entries(obj).map(([k, v]) => `<button data-set="${key}" data-val="${k}" class="${st[key] === k ? "sel" : ""}">${label(v, k)}</button>`).join("")}</div>`;
   const drawControls = () => {
@@ -1051,7 +1090,7 @@ function memoHTML(m) {
   return `<div class="memo" data-memo="${esc(m.id)}">
     <button class="play" data-play="${esc(m.id)}" aria-label="Play">${ICON.play}</button>
     <div class="wave">${bars(m.id).map((v) => `<i style="height:${v}%"></i>`).join("")}</div>
-    <div class="meta"><span class="hand">${esc(m.caption || "voice memo")}</span>${m.duration_sec ? fmtTime(m.duration_sec) + " · " : ""}${esc(timeAgo(m.created_at))}</div>
+    <div class="meta"><span class="hand">${esc(m.caption || "voice memo")}</span>${byLine(m.created_by) ? `<span class="memo-by">${esc(byLine(m.created_by).replace(/^— /, ""))}</span> · ` : ""}${m.duration_sec ? fmtTime(m.duration_sec) + " · " : ""}${esc(timeAgo(m.created_at))}</div>
     <button class="t-btn" data-delmemo="${esc(m.id)}" aria-label="Delete memo" style="width:30px;height:30px;border-radius:50%;opacity:.5">✕</button>
   </div>`;
 }
@@ -1412,6 +1451,7 @@ function openSettings(focus) {
           <div class="row wrap" style="margin-top:10px"><button class="btn small" id="s-invite">💌 Share invite link</button><button class="btn soft small" id="s-copy">Copy link</button></div>
           <div class="invite-link muted" id="s-link"></div>
         </div>
+        <div class="settings-row"><span>My signature</span><div class="row"><input class="input" id="s-myname" maxlength="20" style="width:130px" value="${esc(S.people?.[S.store.myId()]?.name || "")}"><input class="input" id="s-myemoji" maxlength="4" style="width:56px;text-align:center" value="${esc(S.people?.[S.store.myId()]?.emoji || "💕")}"><button class="btn soft small" id="s-name-save">Save</button></div></div>
         <details class="mini-details"><summary>Book code</summary>
           <div class="muted" style="font-size:.85rem;margin:6px 0">The invite link uses this code. Change it and old invite links stop working (people already inside stay in).</div>
           <div class="row"><input class="input grow" id="s-code" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="loading…"><button class="btn soft small" id="s-code-save">Save</button></div>
@@ -1466,6 +1506,11 @@ function openSettings(focus) {
         if (t.closest("#s-invite") && navigator.share) { try { await navigator.share({ title: `${S.settings.title}'s Cookbook`, text: "Come cook with me 💕", url: link }); } catch {} return; }
         await navigator.clipboard.writeText(link); toast("Invite link copied 💌");
       } catch (e) { toast("Couldn't copy, press and hold the link below to copy it"); }
+      return;
+    }
+    if (t.closest("#s-name-save")) {
+      const n = $("#s-myname", el).value.trim(), em = $("#s-myemoji", el).value.trim() || "💕"; if (!n) return toast("Type your name 💕");
+      try { const p = await S.store.saveProfile(n, em); S.people[p.user_id] = p; toast(`Signed as ${n} ${em}`); } catch { toast("Couldn't save 😢"); }
       return;
     }
     if (t.closest("#s-code-save")) {
