@@ -1055,3 +1055,50 @@ body.on-book #timers { bottom: calc(96px + var(--safe-bottom)); }
 .bp-name span { font-size: .78rem; font-weight: 900; color: var(--ink-soft); white-space: nowrap; }
 .bp-name .input { padding: .5em .8em; }
 .timer .t-label { cursor: pointer; }
+
+/* spin-to-set timer dial */
+.dial { position: relative; width: 230px; max-width: 100%; aspect-ratio: 1; margin: 0 auto; user-select: none; -webkit-user-select: none; outline: none; }
+.dial-svg { width: 100%; height: 100%; display: block; touch-action: none; cursor: grab; overflow: visible; }
+.dial.spinning .dial-svg { cursor: grabbing; }
+.dial-face { fill: var(--paper); filter: drop-shadow(0 6px 12px rgba(80,50,40,.14)); }
+.tk { stroke: var(--ink-soft); stroke-width: 1.2; opacity: .35; stroke-linecap: round; }
+.tk.big { stroke-width: 2.4; opacity: .6; }
+.dl { font: 800 11px var(--font-body); fill: var(--ink-soft); text-anchor: middle; opacity: .8; }
+.dial-track { fill: none; stroke: var(--chip); stroke-width: 14; }
+.dial-arc { fill: none; stroke: var(--accent); stroke-width: 14; stroke-linecap: round; transition: stroke-dashoffset .08s linear; }
+.dial.lap .dial-track { stroke: color-mix(in srgb, var(--accent) 35%, var(--chip)); }
+.dial-knob circle { fill: #fff; stroke: var(--accent-deep); stroke-width: 3; filter: drop-shadow(0 2px 3px rgba(0,0,0,.25)); transition: r .15s; }
+.dial-knob .dot { fill: var(--accent); stroke: none; filter: none; }
+.dial.spinning .dial-knob circle:first-child { r: 18; }
+.dial-center { position: absolute; inset: 30%; display: grid; place-items: center; align-content: center; text-align: center; pointer-events: none; }
+.dial-input { pointer-events: auto; width: 100%; border: 0; background: transparent; text-align: center; font: 900 2.4rem/1 var(--font-body); color: var(--ink); outline: none; padding: 0; -moz-appearance: textfield; }
+.dial-input::-webkit-outer-spin-button, .dial-input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+.dial-input:focus { background: var(--accent-soft); border-radius: 12px; }
+.dial-unit { font-weight: 900; font-size: .78rem; color: var(--ink-soft); margin-top: -2px; }
+.dial-laps { font-family: var(--font-hand); font-size: 1.05rem; color: var(--accent-deep); min-height: 1em; }
+.dial-pm { position: absolute; bottom: -4px; width: 40px; height: 40px; border-radius: 50%; background: var(--paper); box-shadow: var(--shadow-sm); font-size: 1.3rem; font-weight: 900; color: var(--accent-deep); }
+.dial-pm.minus { left: -4px; } .dial-pm.plus { right: -4px; }
+.dial-hint { position: absolute; top: -6px; right: -6px; font-family: var(--font-hand); font-size: 1.15rem; color: var(--accent-deep); transform: rotate(10deg); pointer-events: none; animation: bob 1.6s ease-in-out infinite; }
+.qt-dial { padding: 6px 0 14px; }
+.qt-quick { display: flex; justify-content: center; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; }
+.qt-quick button { min-width: 44px; padding: .45em .7em; border-radius: 999px; background: var(--accent-soft); color: var(--accent-deep); font-weight: 900; }
+.qt-start { width: 100%; padding: .9em; font-size: 1.05rem; }
+.bp-timer { display: flex; gap: 16px; align-items: center; }
+.bp-dial { flex: none; width: 190px; }
+.bp-dial .dial { width: 190px; }
+.bp-dial .dial-input { font-size: 2rem; }
+.bp-tside { display: grid; gap: 8px; min-width: 0; flex: 1; }
+.bp-tside .btn { justify-self: start; }
+@media (max-width: 480px) {
+  .bp-timer { flex-direction: column; align-items: stretch; }
+  .bp-dial, .bp-dial .dial { width: 176px; margin: 0 auto; }
+  .bp-tside .btn { justify-self: stretch; }
+}
+.bw-panel { max-height: 46dvh; }
+/* while writing: timers become small bubbles in the top-right corner */
+body:has(.bookw) #timers { top: calc(64px + var(--safe-top)); bottom: auto !important; left: auto; right: 12px; flex-direction: column; align-items: flex-end; max-width: none; }
+body:has(.bookw) .timer { padding: 5px 8px 5px 5px; gap: 6px; }
+body:has(.bookw) .timer .ring { width: 32px; height: 32px; font-size: .9rem; }
+body:has(.bookw) .timer .t-time { font-size: .9rem; }
+body:has(.bookw) .timer .t-label, body:has(.bookw) .timer [data-tp], body:has(.bookw) .timer [data-tplus] { display: none; }
+body:has(.bookw) .timer .t-btn { width: 24px; height: 24px; font-size: .65rem; }

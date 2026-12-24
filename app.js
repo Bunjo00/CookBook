@@ -824,21 +824,92 @@ function pantryHTML() {
 }
 
 /* ---------- quick kitchen timer ---------- */
-function openQuickTimer(defaultLabel = "Kitchen timer") {
-  const presets = [1, 3, 5, 10, 15, 20, 30, 45, 60];
+/* ---------- spin-to-set timer dial ---------- */
+let lastTickAt = 0;
+function playTick() {
+  if (!soundsOn()) return; const now = performance.now(); if (now - lastTickAt < 35) return; lastTickAt = now;
+  const ctx = ac(); if (!ctx) return; const t = ctx.currentTime + .005;
+  const o = ctx.createOscillator(); o.type = "triangle"; o.frequency.value = 2200;
+  const g = ctx.createGain(); g.gain.setValueAtTime(.05, t); g.gain.exponentialRampToValueAtTime(.0001, t + .03);
+  o.connect(g).connect(ctx.destination); o.start(t); o.stop(t + .04);
+}
+function createDial(host, { value = 10, max = 600, onChange } = {}) {
+  let v = clamp(Math.round(value) || 10, 1, max);
+  const R = 88, C = 2 * Math.PI * R;
+  let ticks = "";
+  for (let i = 0; i < 60; i++) {
+    const a = i * 6 * Math.PI / 180, big = i % 5 === 0, r1 = big ? 98 : 101, r2 = 106;
+    ticks += `<line x1="${(110 + r1 * Math.sin(a)).toFixed(1)}" y1="${(110 - r1 * Math.cos(a)).toFixed(1)}" x2="${(110 + r2 * Math.sin(a)).toFixed(1)}" y2="${(110 - r2 * Math.cos(a)).toFixed(1)}" class="${big ? "tk big" : "tk"}"/>`;
+  }
+  const lbl = [[0, "60"], [15, "15"], [30, "30"], [45, "45"]].map(([m, t]) => { const a = m * 6 * Math.PI / 180; return `<text x="${(110 + 72 * Math.sin(a)).toFixed(1)}" y="${(114 - 72 * Math.cos(a)).toFixed(1)}" class="dl">${t}</text>`; }).join("");
+  host.innerHTML = `
+    <div class="dial" tabindex="0" role="slider" aria-label="Timer minutes" aria-valuemin="1" aria-valuemax="${max}">
+      <svg viewBox="0 0 220 220" class="dial-svg">
+        <circle cx="110" cy="110" r="108" class="dial-face"/>${ticks}${lbl}
+        <circle cx="110" cy="110" r="${R}" class="dial-track"/>
+        <circle cx="110" cy="110" r="${R}" class="dial-arc" transform="rotate(-90 110 110)" stroke-dasharray="${C.toFixed(1)}"/>
+        <g class="dial-knob"><circle r="15"/><circle r="5" class="dot"/></g>
+      </svg>
+      <div class="dial-center">
+        <input class="dial-input" type="number" inputmode="numeric" min="1" max="${max}" aria-label="Minutes">
+        <div class="dial-unit">min</div><div class="dial-laps"></div>
+      </div>
+      <button type="button" class="dial-pm minus" aria-label="One minute less">−</button>
+      <button type="button" class="dial-pm plus" aria-label="One minute more">+</button>
+      <div class="dial-hint">spin me ↻</div>
+    </div>`;
+  const root = host.firstElementChild, svg = root.querySelector("svg"), arc = root.querySelector(".dial-arc"), knob = root.querySelector(".dial-knob"),
+    input = root.querySelector(".dial-input"), laps = root.querySelector(".dial-laps");
+  const render = () => {
+    const within = v % 60 === 0 ? 60 : v % 60, frac = within / 60, th = frac * 2 * Math.PI;
+    arc.style.strokeDashoffset = (C * (1 - frac)).toFixed(1);
+    knob.setAttribute("transform", `translate(${(110 + R * Math.sin(th)).toFixed(1)} ${(110 - R * Math.cos(th)).toFixed(1)})`);
+    if (document.activeElement !== input) input.value = v;
+    laps.textContent = v >= 60 ? `${Math.floor(v / 60)} h ${v % 60 ? (v % 60) + " min" : ""}` : "";
+    root.classList.toggle("lap", v > 60);
+    root.setAttribute("aria-valuenow", v);
+  };
+  const set = (n, fromUser) => { n = clamp(Math.round(n), 1, max); if (n === v) return; v = n; render(); if (fromUser) { playTick(); navigator.vibrate?.(4); } onChange?.(v); };
+  const angleAt = (e) => { const r = svg.getBoundingClientRect(); const dx = e.clientX - (r.left + r.width / 2), dy = e.clientY - (r.top + r.height / 2); return { a: (Math.atan2(dx, -dy) * 180 / Math.PI + 360) % 360, d: Math.hypot(dx, dy) / (r.width / 2) }; };
+  let drag = null;
+  svg.addEventListener("pointerdown", (e) => { ac(); const p = angleAt(e); drag = { last: p.a, acc: 0, start: v, moved: 0, d: p.d, sx: e.clientX, sy: e.clientY }; svg.setPointerCapture(e.pointerId); root.classList.add("spinning"); root.querySelector(".dial-hint")?.remove(); });
+  svg.addEventListener("pointermove", (e) => {
+    if (!drag) return; const p = angleAt(e); let d = p.a - drag.last; if (d > 180) d -= 360; if (d < -180) d += 360;
+    drag.last = p.a; drag.acc += d; drag.moved = Math.max(drag.moved, Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy));
+    set(drag.start + drag.acc / 6, true);
+  });
+  const end = (e) => {
+    if (!drag) return; root.classList.remove("spinning");
+    if (drag.moved < 4 && drag.d > .55) { const m = Math.round(angleAt(e).a / 6) || 60; set(Math.floor((v - 1) / 60) * 60 + m, true); }
+    drag = null;
+  };
+  svg.addEventListener("pointerup", end); svg.addEventListener("pointercancel", end);
+  root.querySelector(".minus").onclick = () => set(v - 1, true);
+  root.querySelector(".plus").onclick = () => set(v + 1, true);
+  input.addEventListener("input", () => { const n = parseFloat(input.value); if (n > 0) set(n); });
+  input.addEventListener("blur", render);
+  root.addEventListener("keydown", (e) => { if (e.target === input) return; if (e.key === "ArrowUp" || e.key === "ArrowRight") { e.preventDefault(); set(v + 1, true); } if (e.key === "ArrowDown" || e.key === "ArrowLeft") { e.preventDefault(); set(v - 1, true); } });
+  render();
+  return { get value() { return v; }, set: (n) => set(n) };
+}
+
+/* ---------- quick kitchen timer ---------- */
+function openQuickTimer(defaultLabel = "Kitchen timer", minutes = 10) {
   const { el, close } = sheet(`
     <div class="sheet-head"><h2>Kitchen timer ⏱</h2><button class="icon-btn" data-x aria-label="Close">✕</button></div>
-    <label class="field"><span>What's cooking?</span><input id="qt-label" class="input" value="${esc(defaultLabel)}" maxlength="40"></label>
-    <div class="field"><span>Tap a time</span><div class="qt-grid">${presets.map((m) => `<button class="qt" data-min="${m}">${m < 60 ? m + "<small>min</small>" : "1<small>hour</small>"}</button>`).join("")}</div></div>
-    <div class="field"><span>Or your own</span><div class="row"><input id="qt-min" class="input" type="number" min="1" max="600" inputmode="numeric" placeholder="minutes" style="max-width:140px"><button class="btn" id="qt-go">Start ⏱</button></div></div>
-    <div class="muted" style="font-size:.85rem">Running timers float at the bottom of every page, even while you're writing or cooking.</div>`);
-  const start = (m) => { if (!m || m <= 0) return toast("Pick some minutes 💕"); addTimer($("#qt-label", el).value.trim() || "Timer", m); close(); };
+    <label class="field"><span>🏷️ Name it</span><input id="qt-label" class="input" value="${esc(defaultLabel)}" maxlength="40" placeholder="e.g. cookies in the oven"></label>
+    <div class="qt-dial" id="qt-dial"></div>
+    <div class="qt-quick">${[1, 5, 10, 15, 30, 45, 60].map((m) => `<button data-min="${m}">${m < 60 ? m : "1h"}</button>`).join("")}</div>
+    <button class="btn qt-start" id="qt-go">Start timer ⏱</button>
+    <div class="muted" style="font-size:.85rem;text-align:center;margin-top:10px">Spin the dial, type the minutes, or tap a quick time. Running timers float at the bottom of every page.</div>`);
+  const dial = createDial($("#qt-dial", el), { value: minutes });
+  const start = () => { addTimer($("#qt-label", el).value.trim() || "Timer", dial.value); close(); };
   el.addEventListener("click", (e) => {
     if (e.target.closest("[data-x]")) return close();
-    const b = e.target.closest("[data-min]"); if (b) return start(+b.dataset.min);
-    if (e.target.closest("#qt-go")) return start(parseFloat($("#qt-min", el).value));
+    const b = e.target.closest("[data-min]"); if (b) { dial.set(+b.dataset.min); playTick(); return; }
+    if (e.target.closest("#qt-go")) return start();
   });
-  $("#qt-min", el).addEventListener("keydown", (e) => { if (e.key === "Enter") start(parseFloat(e.target.value)); });
+  $(".dial-input", el).addEventListener("keydown", (e) => { if (e.key === "Enter") start(); });
 }
 const TIMER_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="13.5" r="7.5"/><path d="M12 13.5V9.5M9.5 2.5h5M18.5 6.5l1.5-1.5"/></svg>`;
 
@@ -1603,6 +1674,7 @@ function openBookWriter(r, draft, carriedBlob) {
   };
   /* ---- journal tabs: write / timer / note / voice / photos ---- */
   const pending = { notes: [], memos: [], photos: [] };
+  let tabDial = null, tabDialInit = 10;
   let tab = "write", noteStyleSel = { ...NOTE_DEFAULT, ...local.get("lastNoteStyle", {}) }, rec = null;
   const lineBounds = () => {
     const v = ta.value, pos = ta.selectionStart ?? v.length;
@@ -1642,10 +1714,15 @@ function openBookWriter(r, draft, carriedBlob) {
       const curLabel = has ? has[1].replace(/^\s*[\d.,]+\s*(?:minutes|minute|mins|min|hours|hour|hrs|hr|h|m)?\s*/i, "").replace(/^[–—·|:,\-]\s*/, "").trim() : "";
       const nameVal = curLabel || (lineTxt ? shortStep(lineTxt) : "");
       h = `<div class="bp-name"><span>🏷️ name</span><input class="input" id="bp-tname" maxlength="30" placeholder="e.g. pasta water, dough resting" value="${esc(nameVal)}"></div>
-        <div class="bp-row"><div class="bp-line">${shown ? `on: <b>${esc(shown.slice(0, 60))}${shown.length > 60 ? "…" : ""}</b>` : `<span class="muted">tap a step line in the page, then pick a time</span>`}${has ? ` <span class="kw have">⏱ ${esc(has[1])}</span>` : ""}</div></div>
-        <div class="bp-chips">${[1, 2, 3, 5, 8, 10, 12, 15, 20, 25, 30, 45, 60].map((m) => `<button data-settimer="${m}">${m}<small>min</small></button>`).join("")}</div>
-        <div class="row wrap" style="margin-top:8px"><input class="input" id="bp-min" type="number" min="1" inputmode="numeric" placeholder="other" style="width:90px"><button class="btn soft small" id="bp-min-go">Add</button>
-          ${has ? `<button class="btn ghost small" data-settimer="0">✕ remove</button>` : ""}<span class="grow"></span><button class="btn ghost small" data-bw="timer">▶ start one now</button></div>`;
+        <div class="bp-timer">
+          <div id="bp-dial" class="bp-dial"></div>
+          <div class="bp-tside">
+            <div class="bp-line">${shown ? `on: <b>${esc(shown.slice(0, 60))}${shown.length > 60 ? "…" : ""}</b>` : `<span class="muted">tap a step line in the page first</span>`}${has ? ` <span class="kw have">⏱ ${esc(has[1])}</span>` : ""}</div>
+            <button class="btn small" data-tapply>⏱ ${has ? "Update" : "Put on"} this step</button>
+            <div class="row wrap">${has ? `<button class="btn ghost small" data-settimer="0">✕ remove</button>` : ""}<button class="btn ghost small" data-tnow>▶ start it now</button></div>
+          </div>
+        </div>`;
+      tabDialInit = (has && (parseMinutes(has[1]) ?? parseFloat(has[1]))) || detectMinutes(lineTxt) || 10;
     }
     if (tab === "note") {
       const pres = notePresetsAll().slice(0, 12);
@@ -1664,6 +1741,7 @@ function openBookWriter(r, draft, carriedBlob) {
         <div class="muted bp-small">${!coverPreview && !base.cover_path ? "The first photo becomes the cover. " : ""}They're added to the recipe's photo album when you save.</div>`;
     }
     P.innerHTML = h; drawCounts();
+    if (tab === "timer") tabDial = createDial($("#bp-dial", el), { value: tabDialInit });
   };
   const pickFiles = () => new Promise((res) => { const i = document.createElement("input"); i.type = "file"; i.accept = "image/*"; i.multiple = true; i.onchange = () => res([...i.files]); i.click(); });
   const startRec = async () => {
@@ -1689,7 +1767,8 @@ function openBookWriter(r, draft, carriedBlob) {
     const t = e.target;
     const tb = t.closest("[data-tab]"); if (tb) { tab = tb.dataset.tab; drawPanel(); return; }
     const st = t.closest("[data-settimer]"); if (st) return setLineTimer(+st.dataset.settimer);
-    if (t.closest("#bp-min-go")) return setLineTimer(parseFloat($("#bp-min", el).value));
+    if (t.closest("[data-tapply]")) return setLineTimer(tabDial.value);
+    if (t.closest("[data-tnow]")) { const nm = ($("#bp-tname", el)?.value || "").trim() || "Timer"; return addTimer(`${nm} · ${parsed.title || "Recipe"}`, tabDial.value); }
     const np = t.closest("[data-npreset]"); if (np) { const p = notePresetsAll().find((x) => x.id === np.dataset.npreset); if (p) { noteStyleSel = { ...NOTE_DEFAULT, ...p.style }; drawPanel(); } return; }
     if (t.closest("#bp-note-add")) { const b = $("#bp-note", el).value.trim(); if (!b) return toast("Write a little note first ✍️"); pending.notes.push({ body: b, style: { ...noteStyleSel } }); local.set("lastNoteStyle", noteStyleSel); playPop(); drawPanel(); return; }
     if (t.closest("#bp-rec")) return startRec();
