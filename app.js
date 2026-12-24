@@ -1,0 +1,1449 @@
+/* ============================================================
+   Sille's Cookbook — app
+   Plain JavaScript, no build step. Works on GitHub Pages.
+   ============================================================ */
+(() => {
+"use strict";
+
+/* ---------------- tiny helpers ---------------- */
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const uid = () => (crypto.randomUUID ? crypto.randomUUID() : "id-" + Date.now().toString(36) + Math.random().toString(36).slice(2));
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const clamp = (n, a, b) => Math.max(a, Math.min(b, n));
+const local = {
+  get(k, d) { try { const v = localStorage.getItem("cb_" + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
+  set(k, v) { try { localStorage.setItem("cb_" + k, JSON.stringify(v)); } catch {} }
+};
+let toastTimer;
+function toast(msg, ms = 2400) {
+  const t = $("#toast"); t.textContent = msg; t.classList.add("show");
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove("show"), ms);
+}
+function hexToRgb(h) { h = h.replace("#", ""); if (h.length === 3) h = h.split("").map((c) => c + c).join(""); const n = parseInt(h, 16); return [(n >> 16) & 255, (n >> 8) & 255, n & 255]; }
+function mix(a, b, t) { const A = hexToRgb(a), B = hexToRgb(b); return "#" + A.map((v, i) => Math.round(v + (B[i] - v) * t).toString(16).padStart(2, "0")).join(""); }
+function lum(h) { const [r, g, b] = hexToRgb(h); return (0.299 * r + 0.587 * g + 0.114 * b) / 255; }
+function timeAgo(iso) {
+  const d = new Date(iso); const s = (Date.now() - d) / 1000;
+  if (s < 60) return "just now"; if (s < 3600) return Math.floor(s / 60) + " min ago";
+  if (s < 86400) return Math.floor(s / 3600) + " h ago"; if (s < 86400 * 7) return Math.floor(s / 86400) + " d ago";
+  return d.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+}
+const fmtTime = (sec) => { sec = Math.max(0, Math.round(sec)); const m = Math.floor(sec / 60), s = sec % 60; return m >= 60 ? `${Math.floor(m / 60)}:${String(m % 60).padStart(2, "0")}:${String(s).padStart(2, "0")}` : `${m}:${String(s).padStart(2, "0")}`; };
+
+/* ---------------- quantities ---------------- */
+const UNI = { "½": .5, "⅓": 1 / 3, "⅔": 2 / 3, "¼": .25, "¾": .75, "⅛": .125, "⅜": .375, "⅝": .625, "⅞": .875, "⅕": .2 };
+function parseNum(s) {
+  s = String(s).trim().replace(",", ".");
+  for (const [k, v] of Object.entries(UNI)) if (s.includes(k)) { const w = s.replace(k, "").trim(); return (w ? parseFloat(w) : 0) + v; }
+  let m;
+  if ((m = s.match(/^(\d+)\s+(\d+)\/(\d+)$/))) return +m[1] + m[2] / m[3];
+  if ((m = s.match(/^(\d+)\/(\d+)$/))) return m[1] / m[2];
+  if (/^\d*\.?\d+$/.test(s)) return parseFloat(s);
+  return null;
+}
+function fmtNum(n) {
+  if (n == null || isNaN(n)) return "";
+  const whole = Math.floor(n + 1e-9), frac = n - whole;
+  if (frac < 0.04) return String(whole);
+  const fr = [[.125, "⅛"], [.25, "¼"], [1 / 3, "⅓"], [.5, "½"], [2 / 3, "⅔"], [.75, "¾"]];
+  for (const [v, g] of fr) if (Math.abs(frac - v) < 0.04) return (whole || "") + g;
+  if (frac > 0.96) return String(whole + 1);
+  return String(Math.round(n * 100) / 100);
+}
+function scaleQty(q, f) {
+  if (!q || f === 1) return q || "";
+  const range = String(q).split(/\s*[-–]\s*/);
+  if (range.length === 2) { const a = parseNum(range[0]), b = parseNum(range[1]); if (a != null && b != null) return fmtNum(a * f) + "–" + fmtNum(b * f); }
+  const n = parseNum(q); return n == null ? q : fmtNum(n * f);
+}
+const UNITS = ["cups", "cup", "tbsp", "tsp", "tablespoons", "tablespoon", "teaspoons", "teaspoon", "g", "kg", "ml", "l", "oz", "lb", "lbs", "pinch", "pinches", "cloves", "clove", "slices", "slice", "cans", "can", "packs", "pack", "sticks", "stick", "handful", "dash", "bunch", "pieces", "piece", "pcs"];
+function parseIngLine(line) {
+  line = line.replace(/^[-•*\s]+/, "").trim(); if (!line) return null;
+  const m = line.match(/^((?:\d+\s+)?\d+\/\d+|\d*[.,]?\d+(?:\s*[-–]\s*\d*[.,]?\d+)?\s*[½⅓⅔¼¾⅛]?|[½⅓⅔¼¾⅛])\s*(.*)$/);
+  if (!m) return { qty: "", unit: "", name: line };
+  let rest = m[2].trim(), unit = "";
+  const u = rest.match(/^([a-zA-Z]+)\.?\s+(.*)$/);
+  if (u && UNITS.includes(u[1].toLowerCase())) { unit = u[1]; rest = u[2]; }
+  return { qty: m[1].trim(), unit, name: rest.replace(/^of\s+/i, "") };
+}
+
+/* ============================================================
+   THEMES
+   ============================================================ */
+const THEMES = {
+  winter:     { name: "Snowy Cocoa",      emoji: "❄️", kind: "snow",    c: { bg: "#f4f2f7", bg2: "#e2e9f4", paper: "#fffdfb", ink: "#3f3a48", soft: "#857d92", accent: "#a3b5dc", deep: "#7a8fbe", accentSoft: "#e5ecf8", chip: "#ecebf2" } },
+  spring:     { name: "Cherry Blossom",   emoji: "🌸", kind: "petal",   c: { bg: "#fdf3f4", bg2: "#fbe0e7", paper: "#fffbfb", ink: "#4b3a3d", soft: "#94797f", accent: "#ea98aa", deep: "#c97085", accentSoft: "#fde4ea", chip: "#f8eaec" } },
+  summer:     { name: "Lemon Picnic",     emoji: "🍋", kind: "sparkle", c: { bg: "#fffaeb", bg2: "#fdeebe", paper: "#fffdf6", ink: "#4a3f2e", soft: "#8f8066", accent: "#f0b84e", deep: "#cc932e", accentSoft: "#fff1c9", chip: "#f8f0dc" } },
+  autumn:     { name: "Maple Café",       emoji: "🍁", kind: "leaf",    c: { bg: "#fbf2e7", bg2: "#f3dcc4", paper: "#fffaf4", ink: "#4a3a30", soft: "#917a6b", accent: "#da8d62", deep: "#b46c44", accentSoft: "#f9e3d3", chip: "#f3e8dc" } },
+  strawberry: { name: "Strawberry Milk",  emoji: "🍓", kind: "heart",   c: { bg: "#fff5f5", bg2: "#ffdfe5", paper: "#fffbfb", ink: "#4d3a3e", soft: "#977a80", accent: "#f08ea2", deep: "#cf6b81", accentSoft: "#ffe3e9", chip: "#faeced" } },
+  matcha:     { name: "Matcha Café",      emoji: "🍵", kind: "leaf",    c: { bg: "#f4f6ee", bg2: "#e1ead2", paper: "#fdfdf8", ink: "#3c4234", soft: "#7d8670", accent: "#98b17f", deep: "#77915f", accentSoft: "#e5eed9", chip: "#ecefe3" } },
+  grandma:    { name: "Grandma's Recipe Box", emoji: "📜", kind: "gingham", c: { bg: "#f7f0e3", bg2: "#ebdabd", paper: "#fffaf0", ink: "#4a3b2d", soft: "#8e7a64", accent: "#c47e5d", deep: "#9f5f41", accentSoft: "#f2e0cf", chip: "#eee4d2" } }
+};
+const SEASON_OF_MONTH = ["winter", "winter", "spring", "spring", "spring", "summer", "summer", "summer", "autumn", "autumn", "autumn", "winter"];
+
+const SHAPES = {
+  snow: (c) => `<g stroke="${c}" stroke-width="1.6" stroke-linecap="round" fill="none"><path d="M10 2v16M3 6l14 8M3 14l14-8"/><path d="M8 3l2 2 2-2M8 17l2-2 2 2"/></g>`,
+  petal: (c) => `<g fill="${c}"><ellipse cx="10" cy="5" rx="3.2" ry="4.6"/><ellipse cx="10" cy="15" rx="3.2" ry="4.6"/><ellipse cx="5" cy="10" rx="4.6" ry="3.2"/><ellipse cx="15" cy="10" rx="4.6" ry="3.2"/><circle cx="10" cy="10" r="2.4" fill="#fff" opacity=".8"/></g>`,
+  sparkle: (c) => `<path fill="${c}" d="M10 1c1 5 3 7 9 9-6 2-8 4-9 9-1-5-3-7-9-9 6-2 8-4 9-9z"/>`,
+  leaf: (c) => `<g fill="${c}"><path d="M3 17C3 8 9 3 18 2c0 9-5 15-15 15z"/><path d="M3 17L13 7" stroke="#fff" stroke-opacity=".6" stroke-width="1.2"/></g>`,
+  heart: (c) => `<path fill="${c}" d="M10 17s-7-4.4-7-9.2C3 5 5 3 7.3 3 8.8 3 9.6 4 10 5c.4-1 1.2-2 2.7-2C15 3 17 5 17 7.8 17 12.6 10 17 10 17z"/>`,
+  star: (c) => `<path fill="${c}" d="M10 2l2.2 5.2 5.6.5-4.3 3.7 1.3 5.5L10 14l-4.8 2.9 1.3-5.5L2.2 7.7l5.6-.5z"/>`,
+  gingham: () => ""
+};
+function patternURL(kind, color) {
+  let svg;
+  if (kind === "gingham") {
+    svg = `<svg xmlns='http://www.w3.org/2000/svg' width='40' height='40'><rect width='40' height='40' fill='none'/><rect width='20' height='40' fill='${color}' opacity='.18'/><rect width='40' height='20' fill='${color}' opacity='.18'/></svg>`;
+    return `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
+  }
+  const s = SHAPES[kind] || SHAPES.sparkle;
+  svg = `<svg xmlns='http://www.w3.org/2000/svg' width='120' height='120'><g opacity='.22'><g transform='translate(14 16) scale(.8)'>${s(color)}</g><g transform='translate(74 66) scale(.6) rotate(25 10 10)'>${s(color)}</g><circle cx='86' cy='22' r='1.6' fill='${color}'/><circle cx='30' cy='92' r='1.6' fill='${color}'/></g></svg>`;
+  return `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
+}
+
+function currentThemeKey() {
+  const s = S.settings;
+  if (s.themeMode === "manual" && THEMES[s.theme]) return s.theme;
+  return SEASON_OF_MONTH[new Date().getMonth()];
+}
+function isNight() {
+  const m = S.settings.dayMode || "auto";
+  if (m === "day") return false; if (m === "night") return true;
+  const h = new Date().getHours(); return h >= 19 || h < 6;
+}
+let appliedThemeSig = "";
+function applyTheme(force) {
+  const key = currentThemeKey(), night = isNight(), st = S.settings;
+  const sig = [key, night, st.pattern, st.floaties].join("|");
+  if (!force && sig === appliedThemeSig) return; appliedThemeSig = sig;
+  const t = THEMES[key]; let c = { ...t.c };
+  if (night) {
+    c = { ...c, bg: mix(c.accent, "#1f1a27", .86), bg2: mix(c.accent, "#2c2436", .72), paper: mix(c.accent, "#2f2838", .85),
+      ink: "#f4eaee", soft: "#bcaec4", chip: mix(c.accent, "#3d3448", .8), accentSoft: mix(c.accent, "#2f2838", .6) };
+  }
+  const r = document.documentElement.style;
+  r.setProperty("--bg", c.bg); r.setProperty("--bg2", c.bg2); r.setProperty("--paper", c.paper);
+  r.setProperty("--ink", c.ink); r.setProperty("--ink-soft", c.soft); r.setProperty("--accent", c.accent);
+  r.setProperty("--accent-deep", c.deep); r.setProperty("--accent-soft", c.accentSoft); r.setProperty("--chip", c.chip);
+  r.setProperty("--paper-line", night ? "rgba(255,255,255,.06)" : "rgba(160,120,100,.13)");
+  const strength = { off: 0, subtle: .45, cozy: .9 }[st.pattern || "subtle"];
+  r.setProperty("--pattern", patternURL(night ? "star" : t.kind, night ? "#ffffff" : c.deep));
+  r.setProperty("--pattern-opacity", strength);
+  $('meta[name="theme-color"]').setAttribute("content", c.bg);
+  // floating bits
+  const fl = $("#floaties"); fl.innerHTML = ""; fl.className = night ? "stars" : "";
+  if (st.floaties !== false && t.kind !== "gingham" || (night && st.floaties !== false)) {
+    const kind = night ? "star" : t.kind, n = night ? 16 : 12;
+    const col = night ? "#fff6d8" : c.accent;
+    for (let i = 0; i < n; i++) {
+      const d = document.createElement("div"); d.className = "floaty";
+      const size = 10 + Math.random() * 12;
+      d.style.cssText = `left:${Math.random() * 100}%;width:${size}px;height:${size}px;--drift:${(Math.random() * 80 - 40).toFixed(0)}px;` +
+        (night ? `top:${Math.random() * 100}%;animation-duration:${3 + Math.random() * 4}s;animation-delay:${-Math.random() * 5}s;`
+               : `animation-duration:${16 + Math.random() * 16}s;animation-delay:${-Math.random() * 30}s;`);
+      d.innerHTML = `<svg viewBox="0 0 20 20" width="100%" height="100%">${SHAPES[kind](col)}</svg>`;
+      fl.appendChild(d);
+    }
+  }
+}
+
+/* ============================================================
+   SOUNDS (made with WebAudio — no files needed)
+   ============================================================ */
+let AC;
+function ac() { if (!AC) { const C = window.AudioContext || window.webkitAudioContext; if (C) AC = new C(); } if (AC && AC.state === "suspended") AC.resume(); return AC; }
+function soundsOn() { return local.get("sounds", true); }
+function noiseBuf(ctx, sec) { const b = ctx.createBuffer(1, ctx.sampleRate * sec, ctx.sampleRate); const d = b.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1; return b; }
+function burst(ctx, t, dur, freq, q, gain, type = "bandpass") {
+  const src = ctx.createBufferSource(); src.buffer = noiseBuf(ctx, dur + .05);
+  const f = ctx.createBiquadFilter(); f.type = type; f.frequency.value = freq; f.Q.value = q;
+  const g = ctx.createGain(); g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(gain, t + dur * .25); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  src.connect(f).connect(g).connect(ctx.destination); src.start(t); src.stop(t + dur + .05);
+}
+function playFlutter() {
+  if (!soundsOn()) return; const ctx = ac(); if (!ctx) return; const t0 = ctx.currentTime + .02;
+  let t = t0;
+  for (let i = 0; i < 9; i++) { const d = .045 + Math.random() * .05; burst(ctx, t, d, 1800 + Math.random() * 2600, .8 + Math.random(), .22 * (1 - i / 11)); t += .05 + Math.random() * .05; }
+  burst(ctx, t + .02, .22, 380, .7, .18, "lowpass");
+}
+function playSwish() {
+  if (!soundsOn()) return; const ctx = ac(); if (!ctx) return; const t = ctx.currentTime + .01;
+  const src = ctx.createBufferSource(); src.buffer = noiseBuf(ctx, .7);
+  const f = ctx.createBiquadFilter(); f.type = "bandpass"; f.Q.value = 1.2; f.frequency.setValueAtTime(600, t); f.frequency.exponentialRampToValueAtTime(3200, t + .55);
+  const g = ctx.createGain(); g.gain.setValueAtTime(.0001, t); g.gain.exponentialRampToValueAtTime(.16, t + .15); g.gain.exponentialRampToValueAtTime(.0001, t + .6);
+  src.connect(f).connect(g).connect(ctx.destination); src.start(t); src.stop(t + .7);
+}
+function playChime() {
+  const ctx = ac(); if (!ctx) return; let t = ctx.currentTime + .02;
+  for (let r = 0; r < 3; r++) {
+    [1046.5, 1318.5, 1568].forEach((fr, i) => {
+      const o = ctx.createOscillator(); o.type = "sine"; o.frequency.value = fr;
+      const g = ctx.createGain(); const s = t + i * .12;
+      g.gain.setValueAtTime(.0001, s); g.gain.exponentialRampToValueAtTime(.18, s + .02); g.gain.exponentialRampToValueAtTime(.0001, s + .9);
+      o.connect(g).connect(ctx.destination); o.start(s); o.stop(s + 1);
+    });
+    t += .9;
+  }
+}
+function playPop() {
+  if (!soundsOn()) return; const ctx = ac(); if (!ctx) return; const t = ctx.currentTime + .01;
+  const o = ctx.createOscillator(); o.type = "sine"; o.frequency.setValueAtTime(500, t); o.frequency.exponentialRampToValueAtTime(900, t + .08);
+  const g = ctx.createGain(); g.gain.setValueAtTime(.0001, t); g.gain.exponentialRampToValueAtTime(.12, t + .01); g.gain.exponentialRampToValueAtTime(.0001, t + .15);
+  o.connect(g).connect(ctx.destination); o.start(t); o.stop(t + .2);
+}
+
+/* ============================================================
+   STORAGE BACKENDS
+   ============================================================ */
+const nowISO = () => new Date().toISOString();
+
+/* ---- Local (IndexedDB) — used with ?local or when no config ---- */
+class LocalStore {
+  constructor() { this.kind = "local"; this.urls = {}; }
+  async init() {
+    this.db = await new Promise((res, rej) => {
+      const r = indexedDB.open("sille-cookbook", 1);
+      r.onupgradeneeded = () => { const d = r.result; ["kv", "jars", "recipes", "notes", "media", "blobs"].forEach((n) => d.createObjectStore(n)); };
+      r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+    });
+    if (!(await this._all("jars")).length && !(await this._get("kv", "seeded"))) {
+      const seed = [["Sweet Treats", "🍰", "#f7c5cf"], ["Breakfast", "🥞", "#f9dfa8"], ["Cozy Dinners", "🍲", "#cfe3c4"], ["Drinks", "🍵", "#c9dcf0"]];
+      for (let i = 0; i < seed.length; i++) await this.saveJar({ name: seed[i][0], emoji: seed[i][1], color: seed[i][2], sort: i + 1 });
+      await this._put("kv", "seeded", true);
+    }
+    return true;
+  }
+  _tx(store, mode = "readonly") { return this.db.transaction(store, mode).objectStore(store); }
+  _req(r) { return new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); }); }
+  _get(s, k) { return this._req(this._tx(s).get(k)); }
+  _put(s, k, v) { return this._req(this._tx(s, "readwrite").put(v, k)); }
+  _del(s, k) { return this._req(this._tx(s, "readwrite").delete(k)); }
+  _all(s) { return this._req(this._tx(s).getAll()); }
+  async getSettings() { return (await this._get("kv", "settings")) || {}; }
+  async saveSettings(d) { await this._put("kv", "settings", d); }
+  async listJars() { return (await this._all("jars")).sort((a, b) => (a.sort || 0) - (b.sort || 0)); }
+  async saveJar(j) { j = { created_at: nowISO(), ...j, id: j.id || uid() }; await this._put("jars", j.id, j); return j; }
+  async deleteJar(id) {
+    for (const r of await this._all("recipes")) if (r.jar_id === id) { r.jar_id = null; await this._put("recipes", r.id, r); }
+    await this._del("jars", id);
+  }
+  async listRecipes() { return (await this._all("recipes")).sort((a, b) => b.updated_at.localeCompare(a.updated_at)); }
+  async saveRecipe(r) { r = { created_at: nowISO(), ...r, id: r.id || uid(), updated_at: nowISO() }; await this._put("recipes", r.id, r); return r; }
+  async setFavorite(id, fav) { const r = await this._get("recipes", id); if (r) { r.favorite = fav; await this._put("recipes", id, r); } }
+  async deleteRecipe(id) {
+    const r = await this._get("recipes", id); if (r && r.cover_path) await this.removeFile(r.cover_path);
+    for (const m of await this.listMedia(id)) await this.deleteMedia(m);
+    for (const n of await this.listNotes(id)) await this._del("notes", n.id);
+    await this._del("recipes", id);
+  }
+  async listNotes(rid) { return (await this._all("notes")).filter((n) => n.recipe_id === rid).sort((a, b) => a.created_at.localeCompare(b.created_at)); }
+  async addNote(n) { n = { ...n, id: uid(), created_at: nowISO() }; await this._put("notes", n.id, n); return n; }
+  async updateNote(id, patch) { const n = await this._get("notes", id); const u = { ...n, ...patch, updated_at: nowISO() }; await this._put("notes", id, u); return u; }
+  async deleteNote(id) { await this._del("notes", id); }
+  async listMedia(rid) { return (await this._all("media")).filter((m) => m.recipe_id === rid).sort((a, b) => a.created_at.localeCompare(b.created_at)); }
+  async addMedia(rid, kind, blob, extra = {}) {
+    const path = await this.uploadFile(blob, kind);
+    const m = { id: uid(), recipe_id: rid, kind, path, caption: "", ...extra, created_at: nowISO() };
+    await this._put("media", m.id, m); return m;
+  }
+  async updateMedia(id, patch) { const m = await this._get("media", id); if (m) await this._put("media", id, { ...m, ...patch }); }
+  async deleteMedia(m) { await this.removeFile(m.path); await this._del("media", m.id); }
+  async uploadFile(blob, folder) { const p = `local:${folder}/${uid()}`; await this._put("blobs", p, blob); return p; }
+  async removeFile(p) { if (p) await this._del("blobs", p); }
+  async urlsFor(paths) {
+    const out = {};
+    for (const p of paths) { if (!p) continue; if (!this.urls[p]) { const b = await this._get("blobs", p); if (b) this.urls[p] = URL.createObjectURL(b); } out[p] = this.urls[p]; }
+    return out;
+  }
+}
+
+/* ---- Supabase ---- */
+class SupaStore {
+  constructor(cfg) { this.kind = "supabase"; this.cfg = cfg; this.urls = {}; this.bucket = cfg.bucket || "cookbook"; }
+  async loadLib() {
+    if (window.supabase) return;
+    await new Promise((res, rej) => {
+      const s = document.createElement("script");
+      s.src = "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js";
+      s.onload = res; s.onerror = () => rej(new Error("Couldn't load Supabase. Are you online?"));
+      document.head.appendChild(s);
+    });
+  }
+  async init() {
+    await this.loadLib();
+    this.sb = window.supabase.createClient(this.cfg.supabaseUrl, this.cfg.supabaseKey, { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true } });
+    const { data } = await this.sb.auth.getSession(); this.session = data.session;
+    return !!this.session;
+  }
+  ok(r) { if (r.error) throw r.error; return r.data; }
+  async isMember() { return this.ok(await this.sb.rpc("cb_is_member")); }
+  async join(code) { return this.ok(await this.sb.rpc("cb_join", { code })); }
+  async signIn(email, password) { const r = await this.sb.auth.signInWithPassword({ email, password }); this.ok(r); this.session = r.data.session; }
+  async signUp(email, password) { const r = await this.sb.auth.signUp({ email, password, options: { emailRedirectTo: location.href.split("#")[0] } }); this.ok(r); this.session = r.data.session; return !!r.data.session; }
+  async magic(email) { this.ok(await this.sb.auth.signInWithOtp({ email, options: { emailRedirectTo: location.href.split("#")[0], shouldCreateUser: true } })); }
+  async signOut() { await this.sb.auth.signOut(); }
+  email() { return this.session?.user?.email || ""; }
+  async getSettings() { const d = this.ok(await this.sb.from("cb_settings").select("data").eq("id", 1).maybeSingle()); return d?.data || {}; }
+  async saveSettings(data) { this.ok(await this.sb.from("cb_settings").upsert({ id: 1, data, updated_at: nowISO() })); }
+  async listJars() { return this.ok(await this.sb.from("cb_jars").select("*").order("sort").order("created_at")); }
+  async saveJar(j) { const row = { ...j }; if (!row.id) delete row.id; return this.ok(await this.sb.from("cb_jars").upsert(row).select().single()); }
+  async deleteJar(id) { const j = this.ok(await this.sb.from("cb_jars").select("image_path").eq("id", id).maybeSingle()); if (j?.image_path) await this.removeFile(j.image_path); this.ok(await this.sb.from("cb_jars").delete().eq("id", id)); }
+  async listRecipes() { return this.ok(await this.sb.from("cb_recipes").select("*").order("updated_at", { ascending: false })); }
+  async saveRecipe(r) {
+    const row = { ...r, updated_at: nowISO() }; if (!row.id) delete row.id;
+    delete row.created_by;
+    return this.ok(await this.sb.from("cb_recipes").upsert(row).select().single());
+  }
+  async setFavorite(id, fav) { this.ok(await this.sb.from("cb_recipes").update({ favorite: fav }).eq("id", id)); }
+  async deleteRecipe(id) {
+    const media = await this.listMedia(id);
+    const r = this.ok(await this.sb.from("cb_recipes").select("cover_path").eq("id", id).maybeSingle());
+    const paths = media.map((m) => m.path).concat(r?.cover_path ? [r.cover_path] : []);
+    if (paths.length) await this.sb.storage.from(this.bucket).remove(paths);
+    this.ok(await this.sb.from("cb_recipes").delete().eq("id", id));
+  }
+  async listNotes(rid) { return this.ok(await this.sb.from("cb_notes").select("*").eq("recipe_id", rid).order("created_at")); }
+  async addNote(n) { return this.ok(await this.sb.from("cb_notes").insert(n).select().single()); }
+  async updateNote(id, patch) { return this.ok(await this.sb.from("cb_notes").update({ ...patch, updated_at: nowISO() }).eq("id", id).select().single()); }
+  async deleteNote(id) { this.ok(await this.sb.from("cb_notes").delete().eq("id", id)); }
+  async listMedia(rid) { return this.ok(await this.sb.from("cb_media").select("*").eq("recipe_id", rid).order("created_at")); }
+  async addMedia(rid, kind, blob, extra = {}) {
+    const path = await this.uploadFile(blob, kind);
+    return this.ok(await this.sb.from("cb_media").insert({ recipe_id: rid, kind, path, caption: "", ...extra }).select().single());
+  }
+  async updateMedia(id, patch) { this.ok(await this.sb.from("cb_media").update(patch).eq("id", id)); }
+  async deleteMedia(m) { await this.removeFile(m.path); this.ok(await this.sb.from("cb_media").delete().eq("id", m.id)); }
+  async uploadFile(blob, folder) {
+    const type = (blob.type || "application/octet-stream").split(";")[0];
+    const ext = { "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "image/gif": "gif", "audio/webm": "webm", "audio/mp4": "m4a", "audio/ogg": "ogg", "audio/mpeg": "mp3", "audio/wav": "wav" }[type] || "bin";
+    const path = `${folder}/${uid()}.${ext}`;
+    this.ok(await this.sb.storage.from(this.bucket).upload(path, blob, { contentType: type, upsert: false, cacheControl: "31536000" }));
+    return path;
+  }
+  async removeFile(p) { if (p) await this.sb.storage.from(this.bucket).remove([p]); }
+  async urlsFor(paths) {
+    const need = [...new Set(paths.filter((p) => p && !(this.urls[p] && this.urls[p].exp > Date.now())))];
+    if (need.length) {
+      const r = await this.sb.storage.from(this.bucket).createSignedUrls(need, 60 * 60 * 12);
+      (r.data || []).forEach((x) => { if (x.signedUrl) this.urls[x.path] = { url: x.signedUrl, exp: Date.now() + 1000 * 60 * 60 * 11 }; });
+    }
+    const out = {}; paths.forEach((p) => { if (p && this.urls[p]) out[p] = this.urls[p].url; }); return out;
+  }
+}
+
+/* ============================================================
+   STATE
+   ============================================================ */
+const DEFAULT_SETTINGS = {
+  title: "Sille", subtitle: "a little book of recipes", greetName: "Sille",
+  coverColor: "#d9828d", engraving: "deboss", emblem: "🍓", coverPhoto: null,
+  bookmark: "#f3cf6f", gift: "#fff4ea",
+  themeMode: "auto", theme: "strawberry", dayMode: "auto", pattern: "subtle", floaties: true
+};
+const S = {
+  store: null, settings: { ...DEFAULT_SETTINGS }, jars: [], recipes: [], urls: {},
+  filter: "all", q: "", cardServ: {}, viewServ: {}, checked: {}, flipped: new Set(),
+  introPending: true, lastLoad: 0
+};
+const COVER_COLORS = ["#d9828d", "#eab3b5", "#b94a58", "#e9a17a", "#f0d27e", "#efe3cf", "#9db59a", "#4f6b55", "#9fbfe0", "#3f4e73", "#b6a3d4", "#8a5f4f"];
+const RIBBON_COLORS = ["#fff4ea", "#f3cf6f", "#f4a7b5", "#e0566b", "#a9cde8", "#b9d8a6", "#c9b3e6", "#ffffff", "#7b4b3a"];
+const JAR_COLORS = ["#f7c5cf", "#f9dfa8", "#cfe3c4", "#c9dcf0", "#e3d3f3", "#ffd8bf", "#f4e6c8", "#d6eee9", "#f3b7a6"];
+const EMBLEMS = ["🍓", "🧁", "🍰", "🥐", "🍒", "🍋", "🌸", "🍵", "🥕", "🍪", "🫖", "💕", "⭐", "🌙", "🐰", "🧸"];
+const NOTE_COLORS = ["yellow", "pink", "mint", "blue", "lilac", "peach"];
+
+let saveSettingsTimer;
+function updateSettings(patch) {
+  Object.assign(S.settings, patch);
+  applyTheme(true);
+  clearTimeout(saveSettingsTimer);
+  saveSettingsTimer = setTimeout(async () => { try { await S.store.saveSettings(S.settings); } catch (e) { toast("Couldn't save settings 😢"); console.error(e); } }, 600);
+}
+
+async function loadAll() {
+  const [settings, jars, recipes] = await Promise.all([S.store.getSettings(), S.store.listJars(), S.store.listRecipes()]);
+  S.settings = { ...DEFAULT_SETTINGS, ...settings }; S.jars = jars; S.recipes = recipes;
+  await refreshUrls(); S.lastLoad = Date.now(); applyTheme(true);
+}
+async function refreshUrls(extra = []) {
+  const paths = [S.settings.coverPhoto, ...S.jars.map((j) => j.image_path), ...S.recipes.map((r) => r.cover_path), ...extra].filter(Boolean);
+  try { Object.assign(S.urls, await S.store.urlsFor(paths)); } catch (e) { console.warn(e); }
+}
+const jarById = (id) => S.jars.find((j) => j.id === id);
+const recipeById = (id) => S.recipes.find((r) => r.id === id);
+
+/* ============================================================
+   IMAGES + AUDIO capture
+   ============================================================ */
+async function compressImage(file, max = 1600, q = .85) {
+  try {
+    let bmp;
+    try { bmp = await createImageBitmap(file, { imageOrientation: "from-image" }); }
+    catch { bmp = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = URL.createObjectURL(file); }); }
+    const w = bmp.width, h = bmp.height, k = Math.min(1, max / Math.max(w, h));
+    const c = document.createElement("canvas"); c.width = Math.round(w * k); c.height = Math.round(h * k);
+    c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
+    return await new Promise((res) => c.toBlob((b) => res(b || file), "image/jpeg", q));
+  } catch { return file; }
+}
+function pickFile(accept = "image/*", capture) {
+  return new Promise((res) => {
+    const i = document.createElement("input"); i.type = "file"; i.accept = accept; if (capture) i.capture = capture;
+    i.onchange = () => res(i.files[0] || null); i.click();
+  });
+}
+function pickAudioMime() {
+  if (!window.MediaRecorder) return null;
+  for (const m of ["audio/webm;codecs=opus", "audio/mp4", "audio/webm", "audio/ogg;codecs=opus"]) if (MediaRecorder.isTypeSupported?.(m)) return m;
+  return "";
+}
+
+/* ============================================================
+   SVG bits
+   ============================================================ */
+const ICON = {
+  back: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>`,
+  gear: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.5v2.4M12 19.1v2.4M4.6 4.6l1.7 1.7M17.7 17.7l1.7 1.7M2.5 12h2.4M19.1 12h2.4M4.6 19.4l1.7-1.7M17.7 6.3l1.7-1.7"/></svg>`,
+  search: `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>`,
+  pencil: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></svg>`,
+  play: `<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M8 5.5v13l11-6.5z"/></svg>`,
+  pause: `<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><rect x="6.5" y="5" width="4" height="14" rx="1.5"/><rect x="13.5" y="5" width="4" height="14" rx="1.5"/></svg>`
+};
+const FLOURISH = `<svg class="cover-flourish" viewBox="0 0 120 14" fill="none"><path d="M2 7h40M78 7h40" stroke-width="1.6" stroke-linecap="round"/><path d="M50 7c3-5 7-5 10 0s7 5 10 0M60 7c-3 5-7 5-10 0" stroke-width="1.6" stroke-linecap="round"/></svg>`;
+function bowSVG() {
+  return `<svg viewBox="-75 -55 150 110">
+    <defs><linearGradient id="bowShade" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".45"/><stop offset=".55" stop-color="#fff" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity=".18"/></linearGradient></defs>
+    <g fill="currentColor">
+      <path d="M-7 6 L-30 52 L-21 47 L-15 55 L4 9Z"/><path d="M7 6 L30 52 L21 47 L15 55 L-4 9Z"/>
+      <path d="M-5 0 C-30 -42 -74 -30 -66 0 C-60 28 -26 17 -5 0Z"/><path d="M5 0 C30 -42 74 -30 66 0 C60 28 26 17 5 0Z"/>
+    </g>
+    <g fill="url(#bowShade)"><path d="M-7 6 L-30 52 L-21 47 L-15 55 L4 9Z"/><path d="M7 6 L30 52 L21 47 L15 55 L-4 9Z"/><path d="M-5 0 C-30 -42 -74 -30 -66 0 C-60 28 -26 17 -5 0Z"/><path d="M5 0 C30 -42 74 -30 66 0 C60 28 26 17 5 0Z"/></g>
+    <path d="M-10 -1 C-28 -24 -54 -20 -52 -3 C-48 10 -28 8 -10 -1Z" fill="#000" opacity=".1"/>
+    <path d="M10 -1 C28 -24 54 -20 52 -3 C48 10 28 8 10 -1Z" fill="#000" opacity=".1"/>
+    <path d="M-60 -10 C-52 -28 -30 -26 -18 -12" stroke="#fff" stroke-opacity=".55" stroke-width="2.5" fill="none" stroke-linecap="round"/>
+    <path d="M60 -10 C52 -28 30 -26 18 -12" stroke="#fff" stroke-opacity=".55" stroke-width="2.5" fill="none" stroke-linecap="round"/>
+    <rect x="-12" y="-13" width="24" height="26" rx="9" fill="currentColor"/>
+    <rect x="-12" y="-13" width="24" height="26" rx="9" fill="url(#bowShade)"/>
+  </svg>`;
+}
+let jarSeq = 0;
+function jarSVG({ color, img, emoji, special }) {
+  const id = "jc" + (jarSeq++); const lid = mix(color, "#6b4f45", .35);
+  const body = "M20 36 Q14 40 14 50 L14 100 Q14 111 25 111 L67 111 Q78 111 78 100 L78 50 Q78 40 72 36 Z";
+  const fill = img
+    ? `<image href="${esc(img)}" x="10" y="34" width="72" height="80" preserveAspectRatio="xMidYMid slice"/>`
+    : `<path d="M10 64 Q24 56 36 64 T60 64 T86 62 L86 116 L10 116 Z" fill="${color}"/>
+       <path d="M10 64 Q24 56 36 64 T60 64 T86 62" stroke="#fff" stroke-opacity=".5" stroke-width="2" fill="none"/>
+       ${special === "all" ? `<circle cx="28" cy="96" r="7" fill="#f7c5cf"/><circle cx="46" cy="100" r="8" fill="#f9dfa8"/><circle cx="64" cy="95" r="7" fill="#cfe3c4"/><circle cx="38" cy="86" r="5" fill="#c9dcf0"/><circle cx="58" cy="84" r="5" fill="#e3d3f3"/>` : ""}
+       ${emoji ? `<text x="46" y="104" text-anchor="middle" font-size="20">${esc(emoji)}</text>` : ""}`;
+  return `<svg viewBox="0 0 92 116" aria-hidden="true">
+    <defs><clipPath id="${id}"><path d="${body}"/></clipPath></defs>
+    <path d="${body}" fill="rgba(255,255,255,.55)"/>
+    <g clip-path="url(#${id})">${fill}</g>
+    <path d="${body}" fill="none" stroke="rgba(120,95,90,.28)" stroke-width="2"/>
+    <path d="M21 52 Q19 72 21 96" stroke="#fff" stroke-width="4" stroke-opacity=".65" stroke-linecap="round" fill="none"/>
+    <rect x="22" y="28" width="48" height="10" rx="4" fill="rgba(255,255,255,.75)" stroke="rgba(120,95,90,.25)" stroke-width="1.5"/>
+    <path d="M16 18 Q16 10 26 10 L66 10 Q76 10 76 18 L78 26 Q78 31 72 31 L20 31 Q14 31 14 26 Z" fill="${lid}"/>
+    <path d="M14 26 Q20 33 26 26 Q32 33 38 26 Q44 33 50 26 Q56 33 62 26 Q68 33 74 26 L78 26 Q78 31 72 31 L20 31 Q14 31 14 26Z" fill="${mix(lid, "#000000", .12)}"/>
+    <path d="M24 14 L68 14" stroke="#fff" stroke-opacity=".35" stroke-width="2.5" stroke-linecap="round"/>
+  </svg>`;
+}
+
+/* ============================================================
+   ROUTER
+   ============================================================ */
+const app = () => $("#app");
+function go(hash) { if (location.hash === hash) route(); else location.hash = hash; }
+window.addEventListener("hashchange", route);
+let currentView = "";
+function route() {
+  stopAudio();
+  const h = location.hash || "#/";
+  const m = h.match(/^#\/r\/([^/]+)(\/cook)?$/);
+  closeCook(true);
+  if (m) { renderRecipe(m[1]); if (m[2]) openCook(m[1]); return; }
+  if (h.startsWith("#/book")) return renderBook();
+  return renderCover();
+}
+function setView(name, html) {
+  const a = app(); a.innerHTML = html; a.onclick = null; a.oninput = null; a.onchange = null;
+  if (currentView !== name) { a.firstElementChild?.classList.add("view-enter"); }
+  currentView = name; document.body.className = "on-" + name; window.scrollTo(0, 0);
+}
+
+/* ============================================================
+   AUTH VIEWS
+   ============================================================ */
+function renderAuth(mode = "in", msg = "") {
+  currentView = "auth";
+  app().innerHTML = `
+  <div class="auth-wrap"><div class="auth-card view-enter">
+    <div class="big-emoji">📖</div>
+    <h1>${esc(S.settings.title || "Sille")}'s Cookbook</h1>
+    <div class="hand muted" style="font-size:1.35rem">${mode === "up" ? "make a little account 💕" : mode === "magic" ? "we'll email you a magic link ✨" : "welcome back, cutie 🍓"}</div>
+    <form id="auth-form">
+      <label class="field"><span>Email</span><input type="email" name="email" autocomplete="email" required></label>
+      ${mode !== "magic" ? `<label class="field"><span>Password</span><input type="password" name="password" minlength="6" autocomplete="${mode === "up" ? "new-password" : "current-password"}" required></label>` : ""}
+      <button class="btn" type="submit">${mode === "up" ? "Create account" : mode === "magic" ? "Send magic link" : "Open the book"}</button>
+    </form>
+    <div class="auth-msg">${esc(msg)}</div>
+    <div class="auth-switch">
+      ${mode !== "in" ? `<button data-m="in">I have a password</button>` : `<button data-m="up">Create an account</button>`}
+      ${mode !== "magic" ? ` · <button data-m="magic">Email me a link</button>` : ""}
+    </div>
+  </div></div>`;
+  app().onclick = (e) => { const b = e.target.closest("[data-m]"); if (b) renderAuth(b.dataset.m); };
+  $("#auth-form").onsubmit = async (e) => {
+    e.preventDefault(); const f = new FormData(e.target); const email = f.get("email").trim(), pw = f.get("password");
+    const btn = e.target.querySelector("button"); btn.disabled = true; btn.textContent = "One sec…";
+    try {
+      if (mode === "in") { await S.store.signIn(email, pw); return afterLogin(); }
+      if (mode === "up") { const has = await S.store.signUp(email, pw); if (has) return afterLogin(); return renderAuth("in", "Check your email to confirm, then sign in here 💌"); }
+      await S.store.magic(email); renderAuth("magic", "Magic link sent! Open it on this device 💌");
+    } catch (err) { renderAuth(mode, err.message || "Something went wrong"); }
+  };
+}
+function renderJoin(msg = "") {
+  currentView = "join";
+  app().innerHTML = `
+  <div class="auth-wrap"><div class="auth-card view-enter">
+    <div class="big-emoji">🔐</div>
+    <h1>Secret book code</h1>
+    <div class="muted">Type the little code to unlock the cookbook. You only need to do this once.</div>
+    <form id="join-form">
+      <label class="field"><span>Book code</span><input name="code" autocomplete="off" autocapitalize="off" required placeholder="sille-…"></label>
+      <button class="btn" type="submit">Unlock 🗝️</button>
+    </form>
+    <div class="auth-msg">${esc(msg)}</div>
+    <div class="auth-switch muted">Signed in as ${esc(S.store.email())} · <button id="so">Sign out</button></div>
+  </div></div>`;
+  $("#so").onclick = async () => { await S.store.signOut(); renderAuth("in"); };
+  $("#join-form").onsubmit = async (e) => {
+    e.preventDefault(); const code = new FormData(e.target).get("code");
+    try { if (await S.store.join(code)) { toast("Welcome to the cookbook 💕"); afterLogin(); } else renderJoin("Hmm, that code isn't right 🙈"); }
+    catch (err) { renderJoin(err.message); }
+  };
+}
+async function afterLogin() {
+  try {
+    if (S.store.kind === "supabase" && !(await S.store.isMember())) return renderJoin();
+    await loadAll(); startApp();
+  } catch (e) { console.error(e); renderAuth("in", e.message || "Couldn't load the cookbook"); }
+}
+
+/* ============================================================
+   COVER + RIBBON INTRO
+   ============================================================ */
+function introMode() { return local.get("intro", "ribbon"); } // ribbon | cover | none
+function coverHTML(opts = {}) {
+  const s = S.settings, photo = s.coverPhoto && S.urls[s.coverPhoto];
+  const dark = lum(s.coverColor) < .45;
+  const ink = dark ? "rgba(0,0,0,.42)" : "rgba(80,40,40,.32)";
+  return `
+  <div class="book3d ${opts.cls || ""}" style="--cover:${esc(s.coverColor)};--ribbon:${esc(s.bookmark)};--gift:${esc(s.gift)}">
+    <div class="pages"></div>
+    <div class="inside"><div><div class="hand">for ${esc(s.greetName || s.title)}, with love</div><div style="font-size:2rem;margin-top:8px">💕</div></div></div>
+    <div class="cover" ${opts.coverAttr || ""}>
+      <div class="cover-face engrave-${esc(s.engraving)}" style="--engrave-ink:${ink};--engrave-line:${dark ? "rgba(0,0,0,.3)" : "rgba(80,40,40,.2)"}">
+        <div class="cover-frame"></div>
+        ${photo ? `<img class="cover-photo" src="${esc(photo)}" alt="">` : `<div class="cover-emblem">${esc(s.emblem)}</div>`}
+        <div class="cover-title">${esc(s.title)}</div>
+        <div class="cover-sub">${esc(s.subtitle)}</div>
+        ${FLOURISH}
+      </div>
+      <div class="cover-back"></div>
+      <div class="bookmark"></div>
+    </div>
+    ${opts.gift ? `<div class="gift" style="color:${esc(s.gift)}"><div class="band v" style="background:${esc(s.gift)}"></div><div class="band h" style="background:${esc(s.gift)}"></div><div class="bow wiggle" style="color:${esc(s.gift)}" role="button" aria-label="Untie the ribbon" tabindex="0">${bowSVG()}</div></div><div class="gift-tag">pull me ♡</div>` : ""}
+  </div>`;
+}
+function renderCover() {
+  const withGift = S.introPending && introMode() === "ribbon";
+  setView("cover", `
+  <section id="cover-view">
+    <div class="cover-stage">
+      ${coverHTML({ gift: withGift })}
+      <div class="cover-hint">${withGift ? "a little gift for you… untie the bow 🎀" : "tap the book to open it"}</div>
+      <div class="cover-actions">
+        ${withGift ? `<button class="btn soft small" data-act="skip">Skip ›</button>` : `<button class="btn" data-act="open">Open the book ✨</button>`}
+        <button class="icon-btn" data-act="edit-cover" aria-label="Edit cover">${ICON.pencil}</button>
+      </div>
+      ${withGift ? `<div class="intro-bar"><label class="switch"><input type="checkbox" id="intro-again" checked> Show this intro next time</label></div>` : ""}
+    </div>
+  </section>`);
+  const book = $(".book3d");
+  let opening = false;
+  const openBook = async () => {
+    if (opening) return; opening = true;
+    $(".cover-hint").textContent = "";
+    book.classList.add("open"); playFlutter();
+    await sleep(1150); S.introPending = false; go("#/book");
+  };
+  app().onclick = (e) => {
+    const a = e.target.closest("[data-act]")?.dataset.act;
+    if (a === "skip") { S.introPending = false; return go("#/book"); }
+    if (a === "open") return openBook();
+    if (a === "edit-cover") return openSettings("cover");
+    if (!withGift && e.target.closest(".cover")) return openBook();
+  };
+  const again = $("#intro-again");
+  if (again) again.onchange = () => { local.set("intro", again.checked ? "ribbon" : "none"); toast(again.checked ? "The ribbon will be back next time 🎀" : "Okay! Opening straight to recipes next time"); };
+  if (withGift) setupBow(openBook);
+}
+function setupBow(onOpen) {
+  const gift = $(".gift"), bow = $(".bow"), tag = $(".gift-tag"), hint = $(".cover-hint");
+  let sx = 0, sy = 0, dragging = false, moved = 0, taps = 0, done = false;
+  const untie = async () => {
+    if (done) return; done = true;
+    bow.classList.remove("wiggle"); bow.style.transform = "translate(-50%,-50%) translate(40px, 160px) rotate(40deg) scale(.6)";
+    gift.classList.add("untied"); tag?.classList.add("gone"); playSwish();
+    if (navigator.vibrate) navigator.vibrate(20);
+    hint.textContent = "✨"; await sleep(850); gift.remove(); tag?.remove(); onOpen();
+  };
+  bow.addEventListener("pointerdown", (e) => { if (done) return; ac(); dragging = true; moved = 0; sx = e.clientX; sy = e.clientY; bow.classList.remove("wiggle"); bow.setPointerCapture(e.pointerId); bow.style.transition = "none"; });
+  bow.addEventListener("pointermove", (e) => {
+    if (!dragging) return; const dx = e.clientX - sx, dy = e.clientY - sy; moved = Math.hypot(dx, dy);
+    const k = Math.min(1, 110 / Math.max(moved, 1));
+    bow.style.transform = `translate(-50%,-50%) translate(${dx * k * .7}px, ${dy * k * .7}px) rotate(${clamp(dx / 4, -25, 25)}deg) scale(${1 + Math.min(moved, 120) / 900})`;
+    if (moved > 90) { dragging = false; bow.style.transition = ""; untie(); }
+  });
+  const end = () => {
+    if (!dragging) return; dragging = false; bow.style.transition = "";
+    if (moved < 12) {
+      taps++;
+      if (taps >= 2) return untie();
+      hint.textContent = "almost… tug it once more 💕"; bow.style.transform = "translate(-50%,-50%) translateY(14px) scale(1.06)";
+      playPop(); setTimeout(() => { if (!done) { bow.style.transform = ""; bow.classList.add("wiggle"); } }, 220);
+    } else { bow.style.transform = ""; hint.textContent = "pull a little further ✨"; setTimeout(() => !done && bow.classList.add("wiggle"), 300); }
+  };
+  bow.addEventListener("pointerup", end); bow.addEventListener("pointercancel", end);
+  bow.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); untie(); } });
+}
+
+/* ============================================================
+   BOOK (home)
+   ============================================================ */
+function greeting() {
+  const h = new Date().getHours(), n = S.settings.greetName || S.settings.title;
+  if (h < 5) return `Midnight snack, ${n}? 🌙`;
+  if (h < 12) return `Good morning, ${n} ☀️`;
+  if (h < 17) return `Good afternoon, ${n} 🌼`;
+  if (h < 21) return `Good evening, ${n} 🍲`;
+  return `Cozy night, ${n} 🌙`;
+}
+function filteredRecipes() {
+  const q = S.q.trim().toLowerCase();
+  return S.recipes.filter((r) => {
+    if (S.filter === "fav" && !r.favorite) return false;
+    if (S.filter !== "all" && S.filter !== "fav" && r.jar_id !== S.filter) return false;
+    if (!q) return true;
+    const hay = [r.title, r.description, ...(r.tags || []), ...(r.ingredients || []).map((i) => i.name)].join(" ").toLowerCase();
+    return hay.includes(q);
+  });
+}
+function jarsHTML() {
+  const count = (id) => S.recipes.filter((r) => r.jar_id === id).length;
+  const one = (key, name, svg, n, editable) => `
+    <button class="jar ${S.filter === key ? "active" : ""}" data-jar="${esc(key)}" aria-label="${esc(name)}">
+      ${svg}<span class="jar-label">${esc(name)}</span>${n ? `<span class="jar-count">${n}</span>` : ""}
+      ${editable ? `<span class="jar-edit" data-editjar="${esc(key)}" title="Edit jar">✏️</span>` : ""}
+    </button>`;
+  return `
+  <div class="shelf-wrap"><div class="shelf" id="shelf">
+    ${one("all", "All recipes", jarSVG({ color: "#f3e3d3", special: "all" }), S.recipes.length)}
+    ${one("fav", "Favorites", jarSVG({ color: "#ffd0da", emoji: "💗" }), S.recipes.filter((r) => r.favorite).length)}
+    ${S.jars.map((j) => one(j.id, j.name, jarSVG({ color: j.color || "#f7c5cf", img: j.image_path && S.urls[j.image_path], emoji: j.image_path ? "" : j.emoji }), count(j.id), true)).join("")}
+    <button class="jar" data-act="new-jar" aria-label="Add a jar">${jarSVG({ color: "#ffffff", emoji: "➕" })}<span class="jar-label">New jar</span></button>
+  </div><div class="plank"></div></div>`;
+}
+function cardHTML(r) {
+  const jar = jarById(r.jar_id), img = r.cover_path && S.urls[r.cover_path];
+  const serv = S.cardServ[r.id] ?? (r.servings || 1), f = serv / (r.servings || 1);
+  const total = (r.prep_min || 0) + (r.cook_min || 0);
+  return `
+  <div class="card ${S.flipped.has(r.id) ? "flipped" : ""}" data-card="${esc(r.id)}" style="--jar-color:${esc(jar?.color || "var(--accent-soft)")}">
+    <div class="card-inner">
+      <div class="card-face card-front" data-flip>
+        <div class="card-photo">${img ? `<img src="${esc(img)}" alt="" loading="lazy">` : `<span class="emoji">${esc(r.emoji || "🍳")}</span>`}
+          <button class="card-heart" data-fav="${esc(r.id)}" aria-label="Favorite">${r.favorite ? "💗" : "🤍"}</button></div>
+        <div class="card-body">
+          <h3 class="card-title">${esc(r.title)}</h3>
+          <div class="card-meta">${total ? `<span class="chip">⏱ ${total} min</span>` : ""}${jar ? `<span class="chip">${esc(jar.emoji)} ${esc(jar.name)}</span>` : ""}</div>
+        </div>
+        <span class="flip-hint">tap to flip ↻</span>
+      </div>
+      <div class="card-face card-back" data-flip>
+        <h4>${esc(r.emoji || "🍳")} Ingredients</h4>
+        <div class="serv">Serves
+          <span class="stepper"><button data-cserv="-1" data-id="${esc(r.id)}" aria-label="Fewer">−</button><span>${serv}</span><button data-cserv="1" data-id="${esc(r.id)}" aria-label="More">+</button></span>
+        </div>
+        <ul>${(r.ingredients || []).map((i) => `<li><b>${esc([scaleQty(i.qty, f), i.unit].filter(Boolean).join(" "))}</b><span>${esc(i.name)}</span></li>`).join("") || `<li class="muted">No ingredients yet</li>`}</ul>
+        <button class="btn small open-btn" data-open="${esc(r.id)}">Open recipe →</button>
+      </div>
+    </div>
+  </div>`;
+}
+function renderCards() {
+  const list = filteredRecipes(); const box = $("#cards"); if (!box) return;
+  const label = S.filter === "all" ? "All recipes" : S.filter === "fav" ? "Favorites 💗" : (jarById(S.filter)?.emoji + " " + jarById(S.filter)?.name);
+  $("#list-title").innerHTML = `${esc(label)} <span class="count">${list.length}</span>`;
+  box.innerHTML = list.length ? list.map(cardHTML).join("") : `
+    <div class="empty" style="grid-column:1/-1"><div class="big">${S.q ? "🔍" : "🥄"}</div>
+      <span class="hand">${S.q ? "nothing found… yet!" : S.filter === "fav" ? "tap 🤍 on a recipe to keep it here" : "this page is waiting for a recipe"}</span>
+      ${S.q ? "" : `<button class="btn" data-act="new-recipe" style="margin-top:10px">Add a recipe ✍️</button>`}</div>`;
+}
+function renderBook() {
+  const s = S.settings;
+  setView("book", `
+  <section id="book-view">
+    <div class="topbar">
+      <button class="book-chip" data-act="cover" aria-label="Back to cover"><span class="mini-cover" style="--cover:${esc(s.coverColor)}">${esc(s.emblem)}</span><b>${esc(s.title)}</b></button>
+      <label class="search">${ICON.search}<input id="q" type="search" placeholder="Search recipes…" value="${esc(S.q)}"></label>
+      <button class="icon-btn" data-act="settings" aria-label="Settings">${ICON.gear}</button>
+    </div>
+    <div class="page">
+      <div class="greeting">${esc(greeting())}</div>
+      ${jarsHTML()}
+      <h2 class="section-title" id="list-title"></h2>
+      <div class="cards" id="cards"></div>
+    </div>
+    <button class="fab" data-act="new-recipe" aria-label="Add recipe">+</button>
+  </section>`);
+  renderCards();
+  app().oninput = (e) => { if (e.target.id === "q") { S.q = e.target.value; renderCards(); } };
+  app().onclick = async (e) => {
+    const t = e.target;
+    const act = t.closest("[data-act]")?.dataset.act;
+    if (act === "cover") return go("#/");
+    if (act === "settings") return openSettings();
+    if (act === "new-recipe") return openEditor(null);
+    if (act === "new-jar") return openJarEditor(null);
+    const ej = t.closest("[data-editjar]"); if (ej) { e.stopPropagation(); return openJarEditor(jarById(ej.dataset.editjar)); }
+    const jar = t.closest("[data-jar]");
+    if (jar) { S.filter = S.filter === jar.dataset.jar && jar.dataset.jar !== "all" ? "all" : jar.dataset.jar; $$(".jar").forEach((j) => j.classList.toggle("active", j.dataset.jar === S.filter)); playPop(); return renderCards(); }
+    const fav = t.closest("[data-fav]"); if (fav) return toggleFav(fav.dataset.fav);
+    const cs = t.closest("[data-cserv]");
+    if (cs) { const r = recipeById(cs.dataset.id); S.cardServ[r.id] = clamp((S.cardServ[r.id] ?? r.servings ?? 1) + +cs.dataset.cserv, 1, 99); const card = t.closest(".card"); card.outerHTML = cardHTML(r); return; }
+    const op = t.closest("[data-open]"); if (op) return go("#/r/" + op.dataset.open);
+    const flip = t.closest("[data-flip]");
+    if (flip && !t.closest("ul")) { const card = flip.closest(".card"); const id = card.dataset.card; card.classList.toggle("flipped"); card.classList.contains("flipped") ? S.flipped.add(id) : S.flipped.delete(id); }
+  };
+}
+async function toggleFav(id) {
+  const r = recipeById(id); r.favorite = !r.favorite; playPop();
+  $$(`[data-fav="${CSS.escape(id)}"]`).forEach((b) => (b.textContent = r.favorite ? "💗" : "🤍"));
+  if (currentView === "book") renderCards();
+  try { await S.store.setFavorite(id, r.favorite); } catch (e) { r.favorite = !r.favorite; toast("Couldn't save 😢"); }
+  if (currentView === "book") { const shelf = $("#shelf"); const sl = shelf?.scrollLeft; const w = $(".shelf-wrap"); if (w) { w.outerHTML = jarsHTML(); const ns = $("#shelf"); if (ns) ns.scrollLeft = sl; } }
+}
+
+/* ============================================================
+   RECIPE PAGE
+   ============================================================ */
+const R = { id: null, notes: [], media: [], noteColor: "yellow" };
+function detectMinutes(text) {
+  const m = String(text).match(/(\d+(?:[.,]\d+)?)\s*(?:-|–|to)?\s*(?:\d+\s*)?(min|mins|minute|minutes|hr|hrs|hour|hours)\b/i);
+  if (!m) return null; const n = parseFloat(m[1].replace(",", ".")); return /h/i.test(m[2]) ? n * 60 : n;
+}
+async function renderRecipe(id) {
+  let r = recipeById(id);
+  if (!r) { if (!S.recipes.length) { try { await loadAll(); } catch {} r = recipeById(id); } if (!r) { toast("That recipe went missing 🥲"); return go("#/book"); } }
+  if (R.id !== id) { R.id = id; R.notes = []; R.media = []; }
+  drawRecipe(r);
+  try {
+    const [notes, media] = await Promise.all([S.store.listNotes(id), S.store.listMedia(id)]);
+    R.notes = notes; R.media = media;
+    await refreshUrls(media.map((m) => m.path));
+    if (R.id === id && currentView === "recipe") drawRecipe(r, true);
+  } catch (e) { console.error(e); toast("Couldn't load notes and photos"); }
+}
+function drawRecipe(r, keepScroll) {
+  const y = window.scrollY; const jar = jarById(r.jar_id), img = r.cover_path && S.urls[r.cover_path];
+  const serv = S.viewServ[r.id] ?? (r.servings || 1), f = serv / (r.servings || 1);
+  const checked = S.checked[r.id] || (S.checked[r.id] = new Set());
+  const photos = R.media.filter((m) => m.kind === "photo"), memos = R.media.filter((m) => m.kind === "voice");
+  setView("recipe", `
+  <section id="recipe-view">
+    <div class="topbar">
+      <button class="icon-btn" data-act="back" aria-label="Back">${ICON.back}</button>
+      <div class="grow"></div>
+      <button class="btn small" data-act="cook">👩‍🍳 Cook mode</button>
+      <button class="icon-btn" data-act="edit" aria-label="Edit">${ICON.pencil}</button>
+    </div>
+    <div class="page"><article class="paper" style="--jar-color:${esc(jar?.color || "var(--accent-soft)")}">
+      <div class="recipe-hero">${img ? `<img src="${esc(img)}" alt="">` : `<span>${esc(r.emoji || "🍳")}</span>`}
+        <div class="hero-actions"><button class="icon-btn" data-fav="${esc(r.id)}" aria-label="Favorite">${r.favorite ? "💗" : "🤍"}</button></div></div>
+      <div class="recipe-head">
+        <h1>${esc(r.title)}</h1>
+        ${r.description ? `<p class="desc">${esc(r.description)}</p>` : ""}
+        <div class="row wrap">
+          ${jar ? `<span class="chip">${esc(jar.emoji)} ${esc(jar.name)}</span>` : ""}
+          ${r.prep_min ? `<span class="chip">🥣 prep ${r.prep_min} min</span>` : ""}
+          ${r.cook_min ? `<span class="chip">🔥 cook ${r.cook_min} min</span>` : ""}
+          ${(r.tags || []).map((t) => `<span class="chip">#${esc(t)}</span>`).join("")}
+        </div>
+      </div>
+      <div class="recipe-cols">
+        <div class="r-section">
+          <h3>Ingredients <span class="stepper"><button data-vserv="-1" aria-label="Fewer">−</button><span>${serv}</span><button data-vserv="1" aria-label="More">+</button></span></h3>
+          <ul class="ing-list">${(r.ingredients || []).map((i, k) => `<li data-ing="${k}" class="${checked.has(k) ? "done" : ""}"><span class="tick">✓</span><span class="txt"><b>${esc([scaleQty(i.qty, f), i.unit].filter(Boolean).join(" "))}</b> ${esc(i.name)}</span></li>`).join("") || `<li class="muted">No ingredients yet</li>`}</ul>
+        </div>
+        <div class="r-section">
+          <h3>Steps</h3>
+          <ol class="steps">${(r.steps || []).map((s, k) => { const mins = s.timer_min || detectMinutes(s.text); return `<li><div><div class="step-txt">${esc(s.text)}</div>${mins ? `<button class="timer-btn" data-timer="${k}">⏱ ${fmtNum(mins)} min timer</button>` : ""}</div></li>`; }).join("") || `<li class="muted">No steps yet</li>`}</ol>
+        </div>
+      </div>
+      <div style="padding:0 24px 26px">
+        <div class="r-section"><h3>Photos 📸 <span class="count muted" style="font-size:.85rem">${photos.length || ""}</span></h3>
+          <div class="gallery">
+            ${photos.map((p, k) => `<div class="polaroid" data-photo="${esc(p.id)}" style="--rot:${[-2, 1.5, -1, 2, -1.5][k % 5]}deg"><img src="${esc(S.urls[p.path] || "")}" alt="" loading="lazy"><span class="cap">${esc(p.caption || "")}</span></div>`).join("")}
+            <button class="add-tile" data-act="add-photo"><div><span>＋</span>add photo</div></button>
+          </div></div>
+        <div class="r-section"><h3>Voice memos 🎙️</h3>
+          <div class="memos" id="memos">
+            ${memos.map(memoHTML).join("")}
+            <div id="rec-slot"><button class="btn soft" data-act="record">🎙️ Record a voice memo</button></div>
+          </div></div>
+        <div class="r-section"><h3>Little notes 📝</h3>
+          <div class="notes">
+            ${R.notes.map((n, k) => noteCardHTML(noteStyle(n), n.body, { meta: timeAgo(n.updated_at || n.created_at), attrs: `data-note="${esc(n.id)}" role="button" tabindex="0" aria-label="Edit note"`, k })).join("")}
+            <button class="add-tile note-add" data-act="new-note"><div><span>＋</span>new note</div></button>
+          </div></div>
+        <div style="text-align:center;margin-top:30px"><button class="btn ghost small" data-act="delete">🗑 Delete this recipe</button></div>
+      </div>
+    </article></div>
+  </section>`);
+  if (keepScroll) window.scrollTo(0, y);
+  app().onclick = async (e) => {
+    const t = e.target, act = t.closest("[data-act]")?.dataset.act;
+    if (act === "back") return go("#/book");
+    if (act === "edit") return openEditor(r);
+    if (act === "cook") return go(`#/r/${r.id}/cook`);
+    if (act === "add-photo") return addPhoto(r);
+    if (act === "record") return startRecording(r);
+    if (act === "new-note") return openNoteDesigner(r, null);
+    if (act === "delete") return deleteRecipe(r);
+    const fav = t.closest("[data-fav]"); if (fav) return toggleFav(r.id);
+    const vs = t.closest("[data-vserv]"); if (vs) { S.viewServ[r.id] = clamp(serv + +vs.dataset.vserv, 1, 99); return drawRecipe(r, true); }
+    const ing = t.closest("[data-ing]"); if (ing) { const k = +ing.dataset.ing; checked.has(k) ? checked.delete(k) : checked.add(k); ing.classList.toggle("done"); return; }
+    const tm = t.closest("[data-timer]"); if (tm) { const s = r.steps[+tm.dataset.timer]; return addTimer(`${r.title} · step ${+tm.dataset.timer + 1}`, s.timer_min || detectMinutes(s.text)); }
+    const nt = t.closest("[data-note]"); if (nt) return openNoteDesigner(r, R.notes.find((n) => n.id === nt.dataset.note));
+    const ph = t.closest("[data-photo]"); if (ph) return openLightbox(R.media.find((m) => m.id === ph.dataset.photo), r);
+    const pl = t.closest("[data-play]"); if (pl) return togglePlay(pl.dataset.play);
+    const dm = t.closest("[data-delmemo]"); if (dm) return deleteMemo(dm.dataset.delmemo, r);
+  };
+}
+async function addPhoto(r) {
+  const file = await pickFile("image/*"); if (!file) return;
+  toast("Adding photo… 📸", 8000);
+  try {
+    const blob = await compressImage(file);
+    const m = await S.store.addMedia(r.id, "photo", blob);
+    if (!r.cover_path) { r.cover_path = m.path; const saved = await S.store.saveRecipe({ ...r }); Object.assign(r, saved); }
+    R.media.push(m); await refreshUrls([m.path]); toast("Photo added 💕"); drawRecipe(r, true);
+  } catch (e) { console.error(e); toast("Couldn't add photo 😢 " + (e.message || "")); }
+}
+async function deleteRecipe(r) {
+  if (!confirm(`Delete "${r.title}" forever? Its photos, notes and voice memos go too.`)) return;
+  try { await S.store.deleteRecipe(r.id); S.recipes = S.recipes.filter((x) => x.id !== r.id); toast("Recipe deleted"); go("#/book"); }
+  catch (e) { toast("Couldn't delete 😢"); }
+}
+
+/* ---------- note designer ---------- */
+const NOTE_PAPERS = { sticky: "Sticky note", lined: "Notebook", card: "Recipe card", grid: "Grid paper", kraft: "Kraft tag", chalk: "Chalkboard", receipt: "Receipt", torn: "Torn page", cloud: "Cloud" };
+const NOTE_FONTS = {
+  hand:   ["Handwritten", "var(--font-hand)", 1.4],
+  marker: ["Marker", "'Gochi Hand', var(--font-hand)", 1.2],
+  neat:   ["Neat", "var(--font-body)", 1],
+  fancy:  ["Fancy", "var(--font-title)", 1.08],
+  type:   ["Typewriter", "'Courier Prime', 'Courier New', monospace", .95]
+};
+const NOTE_SIZES = { s: .85, m: 1, l: 1.25 };
+const NOTE_DECOS = { tape: "Tape", washi: "Washi tape", pin: "Pin", clip: "Paperclip", none: "None" };
+const NOTE_BGS = ["#fff1a8", "#ffd3dc", "#d3f2df", "#d4e6fb", "#e7dafa", "#ffdcc2", "#ffffff", "#fdf6e3", "#d8b48a", "#3d5a4a", "#2f3542"];
+const NOTE_INKS = ["#4b3a37", "#2f3a56", "#7a2e3b", "#2f5d46", "#6b4fa0", "#c2410c", "#ffffff", "#f4f1e8"];
+const DECO_COLORS = ["#ffffff", "#f3cf6f", "#f08ea2", "#98d4b0", "#9fc3ec", "#c9b3e6", "#e05a6a", "#d8b48a"];
+const STICKERS = ["", "🍓", "💕", "⭐", "🌸", "🍋", "🧁", "🔥", "✨", "🐰", "🍵", "👩‍🍳", "✅", "⚠️", "🌶️", "🥄"];
+const NOTE_DEFAULT = { paper: "sticky", bg: "#fff1a8", ink: "#4b3a37", font: "hand", size: "m", deco: "tape", decoColor: "#ffffff", sticker: "", tilt: true, align: "left" };
+const NOTE_PRESETS = [
+  { id: "b-sticky",   name: "Classic sticky",  style: { ...NOTE_DEFAULT } },
+  { id: "b-love",     name: "Love note",       style: { paper: "sticky", bg: "#ffd3dc", ink: "#7a2e3b", font: "hand", size: "l", deco: "washi", decoColor: "#f08ea2", sticker: "💕", tilt: true, align: "center" } },
+  { id: "b-notebook", name: "Notebook page",   style: { paper: "lined", bg: "#ffffff", ink: "#2f3a56", font: "hand", size: "m", deco: "clip", decoColor: "#ffffff", sticker: "", tilt: false, align: "left" } },
+  { id: "b-card",     name: "Grandma's card",  style: { paper: "card", bg: "#fdf6e3", ink: "#7a2e3b", font: "fancy", size: "m", deco: "pin", decoColor: "#e05a6a", sticker: "", tilt: true, align: "left" } },
+  { id: "b-kraft",    name: "Kraft tag",       style: { paper: "kraft", bg: "#d8b48a", ink: "#4b3a37", font: "type", size: "s", deco: "none", decoColor: "#ffffff", sticker: "", tilt: true, align: "left" } },
+  { id: "b-chalk",    name: "Café chalkboard", style: { paper: "chalk", bg: "#3d5a4a", ink: "#f4f1e8", font: "marker", size: "m", deco: "none", decoColor: "#ffffff", sticker: "", tilt: false, align: "center" } },
+  { id: "b-receipt",  name: "Receipt",         style: { paper: "receipt", bg: "#ffffff", ink: "#2f3542", font: "type", size: "s", deco: "none", decoColor: "#ffffff", sticker: "", tilt: false, align: "left" } },
+  { id: "b-grid",     name: "Grid journal",    style: { paper: "grid", bg: "#ffffff", ink: "#2f5d46", font: "neat", size: "s", deco: "washi", decoColor: "#98d4b0", sticker: "🍵", tilt: false, align: "left" } },
+  { id: "b-cloud",    name: "Dreamy cloud",    style: { paper: "cloud", bg: "#d4e6fb", ink: "#2f3a56", font: "hand", size: "m", deco: "none", decoColor: "#ffffff", sticker: "✨", tilt: false, align: "center" } },
+  { id: "b-torn",     name: "Torn page",       style: { paper: "torn", bg: "#fdf6e3", ink: "#4b3a37", font: "hand", size: "m", deco: "tape", decoColor: "#f3cf6f", sticker: "", tilt: true, align: "left" } }
+];
+const LEGACY_NOTE_BG = { yellow: "#fff1a8", pink: "#ffd3dc", mint: "#d3f2df", blue: "#d4e6fb", lilac: "#e7dafa", peach: "#ffdcc2" };
+function noteStyle(n) {
+  if (n && n.style && n.style.paper) return { ...NOTE_DEFAULT, ...n.style };
+  return { ...NOTE_DEFAULT, bg: LEGACY_NOTE_BG[n?.color] || NOTE_DEFAULT.bg };
+}
+const CLIP_SVG = `<svg viewBox="0 0 24 48" width="16" height="34" fill="none" stroke="#8f99a5" stroke-width="2.6" stroke-linecap="round"><path d="M17 14v22a5 5 0 0 1-10 0V9a3.5 3.5 0 0 1 7 0v24"/></svg>`;
+function noteCardHTML(st, body, { meta = "", attrs = "", k = 0, placeholder = "" } = {}) {
+  const f = NOTE_FONTS[st.font] || NOTE_FONTS.hand;
+  const size = (f[2] * (NOTE_SIZES[st.size] || 1)).toFixed(3) + "rem";
+  const rot = st.tilt ? [1.2, -1.6, 2, -1, 1.5][k % 5] : 0;
+  const deco = { tape: `<span class="dk dk-tape"></span>`, washi: `<span class="dk dk-washi"></span>`, pin: `<span class="dk dk-pin"></span>`, clip: `<span class="dk dk-clip">${CLIP_SVG}</span>`, none: "" }[st.deco] || "";
+  return `<div class="pn-wrap" ${attrs} style="--nbg:${esc(st.bg)};--nink:${esc(st.ink)};--nfont:${f[1]};--nsize:${size};--deco:${esc(st.decoColor)};--rot:${rot}deg">
+    <div class="pn p-${esc(st.paper)} a-${st.align === "center" ? "center" : "left"}">
+      <div class="pn-body">${body ? esc(body) : `<span class="pn-ph">${esc(placeholder || "write something sweet…")}</span>`}</div>
+      ${meta ? `<span class="pn-meta">${esc(meta)}</span>` : ""}
+    </div>${deco}${st.sticker ? `<span class="pn-sticker">${esc(st.sticker)}</span>` : ""}
+  </div>`;
+}
+function notePresetsAll() { return NOTE_PRESETS.concat((S.settings.notePresets || []).map((p) => ({ ...p, mine: true }))); }
+
+function openNoteDesigner(r, note) {
+  const isNew = !note;
+  let st = isNew ? { ...NOTE_DEFAULT, ...local.get("lastNoteStyle", {}) } : noteStyle(note);
+  let body = note?.body || "";
+  let activePreset = null;
+  const { el, close } = sheet(`
+    <div class="sheet-head"><h2>${isNew ? "New note 📝" : "Edit note"}</h2><button class="icon-btn" data-x aria-label="Close">✕</button></div>
+    <div class="designer">
+      <div class="dz-preview"><div class="dz-stage" id="dz-stage"></div></div>
+      <div class="dz-text"><textarea class="input" id="dz-body" placeholder="add more garlic next time…" rows="4">${esc(body)}</textarea></div>
+      <div class="dz-controls" id="dz-controls"></div>
+    </div>
+    <div class="sheet-foot">${isNew ? "" : `<button class="btn ghost" id="dz-del" style="margin-right:auto">🗑 Delete</button>`}<button class="btn ghost" data-x>Cancel</button><button class="btn" id="dz-save">${isNew ? "Stick it 📌" : "Save note"}</button></div>`);
+  el.classList.add("wide");
+  const drawPreview = () => { $("#dz-stage", el).innerHTML = noteCardHTML(st, body, { meta: isNew ? "just now" : timeAgo(note.updated_at || note.created_at), placeholder: "your note shows up here ✨" }); };
+  const sw = (list, key, cls = "swatch") => list.map((c) => `<button class="${cls} ${st[key] === c ? "sel" : ""}" data-set="${key}" data-val="${esc(c)}" style="background:${esc(c)}" aria-label="${esc(c)}"></button>`).join("");
+  const seg = (obj, key, label = (v) => v) => `<div class="seg">${Object.entries(obj).map(([k, v]) => `<button data-set="${key}" data-val="${k}" class="${st[key] === k ? "sel" : ""}">${label(v, k)}</button>`).join("")}</div>`;
+  const drawControls = () => {
+    $("#dz-controls", el).innerHTML = `
+      <div class="field"><span>Designs</span>
+        <div class="preset-strip">${notePresetsAll().map((p) => `
+          <button class="preset-tile ${activePreset === p.id ? "sel" : ""}" data-preset="${esc(p.id)}" title="${esc(p.name)}">
+            <div class="preset-mini">${noteCardHTML({ ...p.style, size: "m" }, "yum!")}</div>
+            <span class="preset-name">${p.mine ? "★ " : ""}${esc(p.name)}</span>
+            ${p.mine ? `<span class="preset-del" data-delpreset="${esc(p.id)}" aria-label="Delete design">✕</span>` : ""}
+          </button>`).join("")}
+        </div>
+      </div>
+      <div class="field"><span>Paper</span><div class="paper-grid">${Object.entries(NOTE_PAPERS).map(([k, v]) => `
+        <button class="paper-tile ${st.paper === k ? "sel" : ""}" data-set="paper" data-val="${k}">
+          <div class="paper-mini">${noteCardHTML({ ...st, paper: k, deco: "none", sticker: "", tilt: false, size: "s" }, " ")}</div><span>${v}</span></button>`).join("")}</div></div>
+      <div class="field"><span>Paper color</span><div class="pick-grid">${sw(NOTE_BGS, "bg")}<label class="swatch rainbow" title="Any color"><input type="color" data-color="bg" value="${esc(st.bg)}"></label></div></div>
+      <div class="field"><span>Ink color</span><div class="pick-grid">${sw(NOTE_INKS, "ink")}<label class="swatch rainbow" title="Any color"><input type="color" data-color="ink" value="${esc(st.ink)}"></label></div></div>
+      <div class="field"><span>Writing</span>${seg(NOTE_FONTS, "font", (v) => `<span style="font-family:${v[1]};font-size:${(1.05 * v[2]).toFixed(2)}rem">Aa</span> ${v[0]}`)}</div>
+      <div class="dz-two">
+        <div class="field"><span>Size</span>${seg({ s: "Small", m: "Medium", l: "Big" }, "size")}</div>
+        <div class="field"><span>Align</span>${seg({ left: "⬅ Left", center: "↔ Center" }, "align")}</div>
+      </div>
+      <div class="field"><span>Decoration</span>${seg(NOTE_DECOS, "deco")}
+        ${st.deco !== "none" && st.deco !== "clip" ? `<div class="pick-grid" style="margin-top:8px">${sw(DECO_COLORS, "decoColor", "swatch sm")}</div>` : ""}</div>
+      <div class="field"><span>Sticker</span><div class="pick-grid">${STICKERS.map((e) => `<button class="swatch sticker ${st.sticker === e ? "sel" : ""}" data-set="sticker" data-val="${esc(e)}">${e || "∅"}</button>`).join("")}</div></div>
+      <div class="settings-row" style="padding-top:0"><span>Little tilt</span><label class="switch"><input type="checkbox" id="dz-tilt" ${st.tilt ? "checked" : ""}></label></div>
+      <div class="save-design">
+        <div class="field" style="margin:0"><span>Save this look as my design</span>
+          <div class="row"><input class="input grow" id="dz-pname" placeholder="e.g. Sunday brunch" maxlength="24"><button class="btn soft small" id="dz-psave">★ Save</button></div></div>
+      </div>`;
+  };
+  const refresh = (controls = true) => { drawPreview(); if (controls) { const sc = el.scrollTop; drawControls(); el.scrollTop = sc; } };
+  refresh();
+  el.addEventListener("input", (e) => {
+    if (e.target.id === "dz-body") { body = e.target.value; drawPreview(); }
+    if (e.target.dataset.color) { st[e.target.dataset.color] = e.target.value; activePreset = null; drawPreview(); }
+  });
+  el.addEventListener("change", (e) => {
+    if (e.target.id === "dz-tilt") { st.tilt = e.target.checked; activePreset = null; drawPreview(); }
+    if (e.target.dataset.color) refresh();
+  });
+  el.addEventListener("click", async (e) => {
+    const t = e.target;
+    if (t.closest("[data-x]")) return close();
+    const dp = t.closest("[data-delpreset]");
+    if (dp) {
+      e.stopPropagation(); const p = (S.settings.notePresets || []).find((x) => x.id === dp.dataset.delpreset);
+      if (p && confirm(`Delete your "${p.name}" design? Notes already using it keep their look.`)) { updateSettings({ notePresets: S.settings.notePresets.filter((x) => x.id !== p.id) }); refresh(); }
+      return;
+    }
+    const pr = t.closest("[data-preset]");
+    if (pr) { const p = notePresetsAll().find((x) => x.id === pr.dataset.preset); if (p) { st = { ...NOTE_DEFAULT, ...p.style }; activePreset = p.id; playPop(); refresh(); } return; }
+    const set = t.closest("[data-set]");
+    if (set) { st[set.dataset.set] = set.dataset.val; activePreset = null; refresh(); return; }
+    if (t.closest("#dz-psave")) {
+      const name = $("#dz-pname", el).value.trim(); if (!name) { toast("Give your design a name 💕"); $("#dz-pname", el).focus(); return; }
+      const p = { id: "u-" + uid(), name, style: { ...st } };
+      updateSettings({ notePresets: [...(S.settings.notePresets || []), p] }); activePreset = p.id; toast(`Saved "${name}" to your designs ★`); refresh(); return;
+    }
+    if (t.closest("#dz-del")) {
+      if (!confirm("Delete this note?")) return;
+      try { await S.store.deleteNote(note.id); R.notes = R.notes.filter((n) => n.id !== note.id); close(); drawRecipe(r, true); } catch { toast("Couldn't delete 😢"); }
+      return;
+    }
+    if (t.closest("#dz-save")) {
+      body = $("#dz-body", el).value.trim(); if (!body) { toast("Write a little something first ✍️"); $("#dz-body", el).focus(); return; }
+      const btn = t.closest("#dz-save"); btn.disabled = true; btn.textContent = "Saving…";
+      local.set("lastNoteStyle", st);
+      try {
+        if (isNew) { const n = await S.store.addNote({ recipe_id: r.id, body, color: "custom", style: st }); R.notes.push(n); }
+        else { const n = await S.store.updateNote(note.id, { body, style: st }); const i = R.notes.findIndex((x) => x.id === note.id); R.notes[i] = n; }
+        playPop(); close(); drawRecipe(r, true);
+      } catch (err) { console.error(err); toast("Couldn't save the note 😢"); btn.disabled = false; btn.textContent = "Try again"; }
+    }
+  });
+  setTimeout(() => { if (isNew && matchMedia("(min-width: 760px)").matches) $("#dz-body", el)?.focus(); }, 300);
+}
+
+/* ---------- voice memos ---------- */
+function bars(id, n = 56) { let h = 0; for (const c of id) h = (h * 31 + c.charCodeAt(0)) >>> 0; const out = []; for (let i = 0; i < n; i++) { h = (h * 1103515245 + 12345) >>> 0; out.push(25 + (h % 75)); } return out; }
+function memoHTML(m) {
+  return `<div class="memo" data-memo="${esc(m.id)}">
+    <button class="play" data-play="${esc(m.id)}" aria-label="Play">${ICON.play}</button>
+    <div class="wave">${bars(m.id).map((v) => `<i style="height:${v}%"></i>`).join("")}</div>
+    <div class="meta"><span class="hand">${esc(m.caption || "voice memo")}</span>${m.duration_sec ? fmtTime(m.duration_sec) + " · " : ""}${esc(timeAgo(m.created_at))}</div>
+    <button class="t-btn" data-delmemo="${esc(m.id)}" aria-label="Delete memo" style="width:30px;height:30px;border-radius:50%;opacity:.5">✕</button>
+  </div>`;
+}
+let audioEl = null, audioId = null, audioRAF = 0;
+function stopAudio() { if (audioEl) { audioEl.pause(); audioEl = null; } cancelAnimationFrame(audioRAF); audioId = null; }
+async function togglePlay(id) {
+  const m = R.media.find((x) => x.id === id); if (!m) return;
+  const card = $(`[data-memo="${CSS.escape(id)}"]`), btn = card.querySelector(".play"), bs = $$(".wave i", card);
+  if (audioId === id && audioEl) { if (audioEl.paused) { audioEl.play(); btn.innerHTML = ICON.pause; } else { audioEl.pause(); btn.innerHTML = ICON.play; } return; }
+  stopAudio(); $$(".memo .play").forEach((b) => (b.innerHTML = ICON.play)); $$(".memo .wave i").forEach((i) => i.classList.remove("on"));
+  await refreshUrls([m.path]); const url = S.urls[m.path]; if (!url) return toast("Couldn't load memo 😢");
+  audioEl = new Audio(url); audioId = id; btn.innerHTML = ICON.pause;
+  audioEl.play().catch(() => toast("Couldn't play this memo here 😢"));
+  const tick = () => { if (!audioEl) return; const p = audioEl.duration ? audioEl.currentTime / audioEl.duration : 0; bs.forEach((b, i) => b.classList.toggle("on", i / bs.length <= p)); audioRAF = requestAnimationFrame(tick); };
+  tick();
+  audioEl.onended = () => { btn.innerHTML = ICON.play; bs.forEach((b) => b.classList.remove("on")); stopAudio(); };
+}
+async function deleteMemo(id, r) {
+  if (!confirm("Delete this voice memo?")) return;
+  const m = R.media.find((x) => x.id === id);
+  try { stopAudio(); await S.store.deleteMedia(m); R.media = R.media.filter((x) => x.id !== id); drawRecipe(r, true); } catch { toast("Couldn't delete 😢"); }
+}
+async function startRecording(r) {
+  const mime = pickAudioMime();
+  if (mime === null || !navigator.mediaDevices?.getUserMedia) return toast("Voice memos aren't supported in this browser 🙈");
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
+  catch { return toast("Microphone permission is needed for voice memos 🎙️"); }
+  const rec = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined); const chunks = [];
+  rec.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+  const slot = $("#rec-slot"); const t0 = Date.now(); let timer;
+  slot.innerHTML = `<div class="recorder"><span class="rec-dot"></span><span class="rec-time">0:00</span><span class="muted grow">recording…</span><button class="btn small" id="rec-stop">Stop</button><button class="btn ghost small" id="rec-cancel">Cancel</button></div>`;
+  const stopAll = () => { clearInterval(timer); stream.getTracks().forEach((t) => t.stop()); };
+  timer = setInterval(() => { const s = (Date.now() - t0) / 1000; const el = $(".rec-time"); if (el) el.textContent = fmtTime(s); if (s > 300) rec.stop(); }, 250);
+  let cancelled = false;
+  rec.onstop = () => {
+    stopAll(); if (cancelled) return drawRecipe(r, true);
+    const dur = (Date.now() - t0) / 1000; const type = (rec.mimeType || mime || "audio/webm").split(";")[0];
+    const blob = new Blob(chunks, { type });
+    slot.innerHTML = `<div class="recorder" style="flex-wrap:wrap"><span>🎧</span><input class="input grow" id="memo-name" placeholder="name it (optional)… e.g. mom's tip" style="min-width:140px"><button class="btn small" id="memo-save">Save</button><button class="btn ghost small" id="memo-discard">Discard</button></div>`;
+    $("#memo-name").focus();
+    $("#memo-discard").onclick = () => drawRecipe(r, true);
+    $("#memo-save").onclick = async () => {
+      const caption = $("#memo-name").value.trim(); $("#memo-save").disabled = true; $("#memo-save").textContent = "Saving…";
+      try { const m = await S.store.addMedia(r.id, "voice", blob, { caption, duration_sec: Math.round(dur) }); R.media.push(m); toast("Voice memo saved 🎙️💕"); drawRecipe(r, true); }
+      catch (e) { console.error(e); toast("Couldn't save memo 😢"); drawRecipe(r, true); }
+    };
+  };
+  $("#rec-stop").onclick = () => rec.stop();
+  $("#rec-cancel").onclick = () => { cancelled = true; rec.stop(); };
+  rec.start(250);
+}
+
+/* ---------- lightbox ---------- */
+function openLightbox(m, r) {
+  if (!m) return;
+  const lb = document.createElement("div"); lb.className = "lightbox";
+  lb.innerHTML = `<div><img src="${esc(S.urls[m.path] || "")}" alt=""><div class="lb-cap">${esc(m.caption || "")}</div></div>
+    <div class="lb-bar"><button class="btn soft small" data-a="cap">✏️ Caption</button><button class="btn soft small" data-a="cover">⭐ Make cover</button><button class="btn danger small" data-a="del">🗑 Delete</button><button class="btn small" data-a="close">Close</button></div>`;
+  document.body.appendChild(lb);
+  const close = () => lb.remove();
+  lb.onclick = async (e) => {
+    const a = e.target.closest("[data-a]")?.dataset.a;
+    if (!a) { if (e.target === lb) close(); return; }
+    if (a === "close") return close();
+    if (a === "cap") { const c = prompt("Caption for this photo:", m.caption || ""); if (c == null) return; try { await S.store.updateMedia(m.id, { caption: c }); m.caption = c; close(); drawRecipe(r, true); } catch { toast("Couldn't save 😢"); } }
+    if (a === "cover") { try { r.cover_path = m.path; Object.assign(r, await S.store.saveRecipe({ ...r })); toast("New cover photo ⭐"); close(); drawRecipe(r, true); } catch { toast("Couldn't save 😢"); } }
+    if (a === "del") {
+      if (!confirm("Delete this photo?")) return;
+      try { if (r.cover_path === m.path) { r.cover_path = null; Object.assign(r, await S.store.saveRecipe({ ...r })); } await S.store.deleteMedia(m); R.media = R.media.filter((x) => x.id !== m.id); close(); drawRecipe(r, true); } catch { toast("Couldn't delete 😢"); }
+    }
+  };
+}
+
+/* ============================================================
+   COOK MODE
+   ============================================================ */
+let cook = null;
+async function openCook(id) {
+  const r = recipeById(id); if (!r) return;
+  const steps = r.steps || []; const f = (S.viewServ[r.id] ?? r.servings ?? 1) / (r.servings || 1);
+  const el = document.createElement("div"); el.className = "cook"; document.body.appendChild(el);
+  cook = { el, i: 0, r, lock: null };
+  try { cook.lock = await navigator.wakeLock?.request("screen"); } catch {}
+  const total = steps.length + 1;
+  const draw = () => {
+    const i = cook.i, s = steps[i - 1]; const mins = s && (s.timer_min || detectMinutes(s.text));
+    el.innerHTML = `
+      <div><div class="cook-top"><button class="icon-btn" data-c="x" aria-label="Close">✕</button><h2>${esc(r.emoji || "")} ${esc(r.title)}</h2><span class="chip">${i}/${steps.length}</span></div>
+      <div class="cook-progress">${Array.from({ length: total }, (_, k) => `<i class="${k <= i ? "on" : ""}"></i>`).join("")}</div></div>
+      <div class="cook-body"><div class="cook-card">
+        ${i === 0 ? `<div class="n">first, gather everything ✨</div>
+          <ul class="ing-list cook-ings">${(r.ingredients || []).map((g, k) => `<li data-ci="${k}"><span class="tick">✓</span><span class="txt"><b>${esc([scaleQty(g.qty, f), g.unit].filter(Boolean).join(" "))}</b> ${esc(g.name)}</span></li>`).join("")}</ul>`
+        : `<div class="n">step ${i}</div><div class="txt">${esc(s.text)}</div>${mins ? `<button class="btn" data-c="timer">⏱ Start ${fmtNum(mins)} min timer</button>` : ""}`}
+      </div></div>
+      <div class="cook-nav"><button class="btn soft" data-c="prev" ${i === 0 ? "disabled style='opacity:.4'" : ""}>‹ Back</button>
+        ${i < steps.length ? `<button class="btn" data-c="next">Next ›</button>` : `<button class="btn" data-c="x">All done! 🎉</button>`}</div>`;
+  };
+  draw();
+  el.onclick = (e) => {
+    const c = e.target.closest("[data-c]")?.dataset.c; const ci = e.target.closest("[data-ci]");
+    if (ci) { ci.classList.toggle("done"); return; }
+    if (c === "x") return go(`#/r/${r.id}`);
+    if (c === "next" && cook.i < steps.length) { cook.i++; playFlutter(); draw(); }
+    if (c === "prev" && cook.i > 0) { cook.i--; draw(); }
+    if (c === "timer") { const s = steps[cook.i - 1]; addTimer(`${r.title} · step ${cook.i}`, s.timer_min || detectMinutes(s.text)); }
+  };
+  let sx = null;
+  el.addEventListener("pointerdown", (e) => (sx = e.clientX));
+  el.addEventListener("pointerup", (e) => { if (sx == null) return; const dx = e.clientX - sx; sx = null; if (Math.abs(dx) > 70) { if (dx < 0 && cook.i < steps.length) { cook.i++; playFlutter(); draw(); } if (dx > 0 && cook.i > 0) { cook.i--; draw(); } } });
+  cook.onVis = async () => { if (document.visibilityState === "visible" && cook) try { cook.lock = await navigator.wakeLock?.request("screen"); } catch {} };
+  document.addEventListener("visibilitychange", cook.onVis);
+}
+function closeCook() {
+  if (!cook) return; try { cook.lock?.release(); } catch {}
+  document.removeEventListener("visibilitychange", cook.onVis); cook.el.remove(); cook = null;
+}
+
+/* ============================================================
+   TIMERS
+   ============================================================ */
+let timers = local.get("timers", []);
+function saveTimers() { local.set("timers", timers); }
+function addTimer(label, minutes) {
+  if (!minutes) return; ac();
+  timers.push({ id: uid(), label, total: minutes * 60, end: Date.now() + minutes * 60000, paused: null, done: false });
+  saveTimers(); toast(`⏱ ${fmtNum(minutes)} min timer started`); drawTimers();
+}
+function drawTimers() {
+  const box = $("#timers"); if (!box) return;
+  const now = Date.now();
+  box.innerHTML = timers.map((t) => {
+    const left = t.paused != null ? t.paused : Math.max(0, (t.end - now) / 1000);
+    const p = t.done ? 1 : 1 - left / t.total, C = 2 * Math.PI * 17;
+    return `<div class="timer ${t.done ? "done" : ""}" data-t="${esc(t.id)}">
+      <div class="ring"><svg viewBox="0 0 40 40"><circle cx="20" cy="20" r="17" fill="none" stroke="${t.done ? "rgba(255,255,255,.4)" : "var(--chip)"}" stroke-width="4"/><circle cx="20" cy="20" r="17" fill="none" stroke="${t.done ? "#fff" : "var(--accent)"}" stroke-width="4" stroke-linecap="round" stroke-dasharray="${C}" stroke-dashoffset="${C * (1 - p)}"/></svg>${t.done ? "🔔" : "⏱"}</div>
+      <div><div class="t-time">${t.done ? "Ready!" : fmtTime(left)}</div><div class="t-label">${esc(t.label)}</div></div>
+      ${t.done ? "" : `<button class="t-btn" data-tp="${esc(t.id)}" aria-label="Pause">${t.paused != null ? "▶" : "❚❚"}</button><button class="t-btn" data-tplus="${esc(t.id)}" aria-label="Add a minute">+1</button>`}
+      <button class="t-btn" data-tx="${esc(t.id)}" aria-label="Dismiss">✕</button></div>`;
+  }).join("");
+}
+setInterval(() => {
+  if (!timers.length) return;
+  const now = Date.now(); let changed = false;
+  for (const t of timers) if (!t.done && t.paused == null && t.end <= now) {
+    t.done = true; changed = true; playChime(); navigator.vibrate?.([300, 120, 300, 120, 300]); toast(`🔔 ${t.label} — time's up!`, 5000);
+    try { if (document.hidden && "Notification" in window && Notification.permission === "granted") new Notification("Timer done 🔔", { body: t.label }); } catch {}
+  }
+  if (changed) saveTimers(); drawTimers();
+}, 500);
+document.addEventListener("click", (e) => {
+  const x = e.target.closest("[data-tx]"), p = e.target.closest("[data-tp]"), pl = e.target.closest("[data-tplus]");
+  if (!x && !p && !pl) return;
+  const id = (x || p || pl).dataset.tx || (x || p || pl).dataset.tp || (x || p || pl).dataset.tplus;
+  const t = timers.find((y) => y.id === id); if (!t) return;
+  if (x) timers = timers.filter((y) => y.id !== id);
+  if (p) { if (t.paused != null) { t.end = Date.now() + t.paused * 1000; t.paused = null; } else t.paused = Math.max(0, (t.end - Date.now()) / 1000); }
+  if (pl) { if (t.paused != null) t.paused += 60; else t.end += 60000; t.total += 60; }
+  saveTimers(); drawTimers();
+});
+
+/* ============================================================
+   SHEETS
+   ============================================================ */
+function sheet(html, { onClose } = {}) {
+  const back = document.createElement("div"); back.className = "sheet-back";
+  back.innerHTML = `<div class="sheet" role="dialog" aria-modal="true"><div class="grab"></div>${html}</div>`;
+  document.body.appendChild(back); document.body.style.overflow = "hidden";
+  const close = () => { back.remove(); document.body.style.overflow = ""; document.removeEventListener("keydown", onKey); onClose?.(); };
+  const onKey = (e) => { if (e.key === "Escape") close(); };
+  document.addEventListener("keydown", onKey);
+  back.addEventListener("mousedown", (e) => { if (e.target === back) close(); });
+  return { el: back.firstElementChild, close };
+}
+
+/* ---------- recipe editor ---------- */
+function openEditor(r) {
+  const isNew = !r;
+  const d = r ? JSON.parse(JSON.stringify(r)) : { title: "", emoji: "🍳", description: "", jar_id: (S.filter !== "all" && S.filter !== "fav") ? S.filter : (S.jars[0]?.id || null), tags: [], prep_min: 0, cook_min: 0, servings: 2, ingredients: [{ qty: "", unit: "", name: "" }], steps: [{ text: "", timer_min: null }], cover_path: null, favorite: false };
+  let coverBlob = null, coverPreview = d.cover_path ? S.urls[d.cover_path] : null;
+  const { el, close } = sheet(`
+    <div class="sheet-head"><h2>${isNew ? "New recipe ✍️" : "Edit recipe"}</h2><button class="icon-btn" data-x aria-label="Close">✕</button></div>
+    <div id="ed"></div>
+    <div class="sheet-foot"><button class="btn ghost" data-x>Cancel</button><button class="btn" id="ed-save">${isNew ? "Add to book 📖" : "Save changes"}</button></div>`);
+  const draw = () => {
+    $("#ed", el).innerHTML = `
+      <div class="row" style="align-items:flex-start;gap:14px;margin-bottom:12px">
+        <button class="add-tile" id="ed-cover" style="width:110px;flex:none;${coverPreview ? `background:center/cover url('${esc(coverPreview)}');border-style:solid` : ""}">${coverPreview ? "" : `<div><span>📷</span>cover photo</div>`}</button>
+        <div class="grow">
+          <label class="field"><span>Name</span><input id="ed-title" value="${esc(d.title)}" placeholder="Strawberry pancakes"></label>
+          <div class="row"><label class="field" style="width:80px"><span>Emoji</span><input id="ed-emoji" value="${esc(d.emoji)}" maxlength="4" style="text-align:center;font-size:1.3rem"></label>
+          <label class="field grow"><span>Jar</span><select id="ed-jar"><option value="">— no jar —</option>${S.jars.map((j) => `<option value="${esc(j.id)}" ${j.id === d.jar_id ? "selected" : ""}>${esc(j.emoji)} ${esc(j.name)}</option>`).join("")}</select></label></div>
+        </div>
+      </div>
+      ${coverPreview ? `<div style="margin:-6px 0 12px"><button class="btn ghost small" id="ed-cover-rm">Remove cover photo</button></div>` : ""}
+      <label class="field"><span>A little description</span><textarea id="ed-desc" placeholder="the one we made on our first snow day…">${esc(d.description)}</textarea></label>
+      <div class="row">
+        <label class="field grow"><span>Prep (min)</span><input id="ed-prep" type="number" min="0" inputmode="numeric" value="${d.prep_min || ""}"></label>
+        <label class="field grow"><span>Cook (min)</span><input id="ed-cook" type="number" min="0" inputmode="numeric" value="${d.cook_min || ""}"></label>
+        <label class="field grow"><span>Serves</span><input id="ed-serv" type="number" min="1" inputmode="numeric" value="${d.servings || 1}"></label>
+      </div>
+      <label class="field"><span>Tags (comma separated)</span><input id="ed-tags" value="${esc((d.tags || []).join(", "))}" placeholder="easy, date night, vegetarian"></label>
+      <div class="field"><span>Ingredients</span>
+        <div class="list-rows">${d.ingredients.map((i, k) => `<div class="list-row"><input class="input qty" data-i="${k}" data-f="qty" value="${esc(i.qty)}" placeholder="2"><input class="input unit" data-i="${k}" data-f="unit" value="${esc(i.unit)}" placeholder="cups"><input class="input grow" data-i="${k}" data-f="name" value="${esc(i.name)}" placeholder="flour"><button class="rm" data-rmi="${k}" aria-label="Remove">✕</button></div>`).join("")}</div>
+        <div class="row wrap"><button class="btn soft small" id="add-ing">＋ ingredient</button><button class="btn ghost small" id="paste-ing">📋 paste a list</button></div>
+        <div id="paste-box"></div>
+      </div>
+      <div class="field"><span>Steps</span>
+        <div class="list-rows">${d.steps.map((s, k) => `<div class="list-row"><span class="num">${k + 1}</span><textarea class="input grow" rows="2" data-s="${k}" data-f="text" placeholder="Whisk everything together…">${esc(s.text)}</textarea><input class="input mins" type="number" min="0" inputmode="numeric" data-s="${k}" data-f="timer_min" value="${s.timer_min || ""}" placeholder="⏱" title="Timer minutes (optional)"><button class="rm" data-rms="${k}" aria-label="Remove">✕</button></div>`).join("")}</div>
+        <button class="btn soft small" id="add-step">＋ step</button>
+        <div class="muted" style="font-size:.8rem;margin-top:6px">Tip: add minutes to a step and a ⏱ timer button appears on the recipe.</div>
+      </div>`;
+  };
+  const sync = () => {
+    const v = (id) => $("#" + id, el)?.value;
+    if (!$("#ed-title", el)) return;
+    d.title = v("ed-title"); d.emoji = v("ed-emoji") || "🍳"; d.jar_id = v("ed-jar") || null; d.description = v("ed-desc");
+    d.prep_min = parseInt(v("ed-prep")) || 0; d.cook_min = parseInt(v("ed-cook")) || 0; d.servings = parseInt(v("ed-serv")) || 1;
+    d.tags = v("ed-tags").split(",").map((t) => t.trim().replace(/^#/, "")).filter(Boolean);
+    $$("[data-i]", el).forEach((i) => (d.ingredients[+i.dataset.i][i.dataset.f] = i.value));
+    $$("[data-s]", el).forEach((i) => (d.steps[+i.dataset.s][i.dataset.f] = i.dataset.f === "timer_min" ? (parseFloat(i.value) || null) : i.value));
+  };
+  draw();
+  el.addEventListener("click", async (e) => {
+    const t = e.target;
+    if (t.closest("[data-x]")) return close();
+    if (t.closest("#add-ing")) { sync(); d.ingredients.push({ qty: "", unit: "", name: "" }); draw(); $$("[data-f=qty]", el).pop()?.focus(); return; }
+    if (t.closest("#add-step")) { sync(); d.steps.push({ text: "", timer_min: null }); draw(); $$("textarea[data-s]", el).pop()?.focus(); return; }
+    const ri = t.closest("[data-rmi]"); if (ri) { sync(); d.ingredients.splice(+ri.dataset.rmi, 1); draw(); return; }
+    const rs = t.closest("[data-rms]"); if (rs) { sync(); d.steps.splice(+rs.dataset.rms, 1); draw(); return; }
+    if (t.closest("#paste-ing")) {
+      $("#paste-box", el).innerHTML = `<textarea class="input" id="paste-ta" style="margin-top:8px" placeholder="2 cups flour&#10;3 eggs&#10;1 tbsp honey"></textarea><button class="btn small" id="paste-go" style="margin-top:6px">Add these</button>`;
+      $("#paste-ta", el).focus(); return;
+    }
+    if (t.closest("#paste-go")) {
+      sync(); const lines = $("#paste-ta", el).value.split("\n").map(parseIngLine).filter(Boolean);
+      d.ingredients = d.ingredients.filter((i) => i.name || i.qty).concat(lines); if (!d.ingredients.length) d.ingredients.push({ qty: "", unit: "", name: "" }); draw(); return;
+    }
+    if (t.closest("#ed-cover-rm")) { sync(); coverBlob = null; coverPreview = null; d.cover_path = null; draw(); return; }
+    if (t.closest("#ed-cover")) {
+      sync(); const file = await pickFile("image/*"); if (!file) return;
+      coverBlob = await compressImage(file); coverPreview = URL.createObjectURL(coverBlob); draw(); return;
+    }
+    if (t.closest("#ed-save")) {
+      sync();
+      if (!d.title.trim()) { toast("Give it a name first 💕"); $("#ed-title", el).focus(); return; }
+      d.ingredients = d.ingredients.filter((i) => (i.name || "").trim() || (i.qty || "").trim());
+      d.steps = d.steps.filter((s) => (s.text || "").trim());
+      const btn = t.closest("#ed-save"); btn.disabled = true; btn.textContent = "Saving…";
+      try {
+        const oldCover = r?.cover_path;
+        if (coverBlob) d.cover_path = await S.store.uploadFile(coverBlob, "covers");
+        const saved = await S.store.saveRecipe(d);
+        if (oldCover && oldCover !== saved.cover_path && oldCover.startsWith("covers/")) S.store.removeFile(oldCover).catch(() => {});
+        const idx = S.recipes.findIndex((x) => x.id === saved.id);
+        if (idx >= 0) S.recipes[idx] = saved; else S.recipes.unshift(saved);
+        await refreshUrls(); close(); toast(isNew ? "Added to the book 📖💕" : "Saved ✨");
+        if (isNew) go("#/r/" + saved.id); else route();
+      } catch (err) { console.error(err); toast("Couldn't save 😢 " + (err.message || "")); btn.disabled = false; btn.textContent = "Try again"; }
+    }
+  });
+}
+
+/* ---------- jar editor ---------- */
+function openJarEditor(j) {
+  const isNew = !j; const d = j ? { ...j } : { name: "", emoji: "🍯", color: JAR_COLORS[S.jars.length % JAR_COLORS.length], image_path: null, sort: S.jars.length + 1 };
+  let imgBlob = null, preview = d.image_path ? S.urls[d.image_path] : null;
+  const { el, close } = sheet(`
+    <div class="sheet-head"><h2>${isNew ? "New jar 🫙" : "Edit jar"}</h2><button class="icon-btn" data-x aria-label="Close">✕</button></div>
+    <div id="jd"></div>
+    <div class="sheet-foot">${isNew ? "" : `<button class="btn ghost" id="jar-del" style="margin-right:auto">🗑 Delete</button>`}<button class="btn ghost" data-x>Cancel</button><button class="btn" id="jar-save">Save</button></div>`);
+  const draw = () => {
+    $("#jd", el).innerHTML = `
+      <div class="row" style="gap:18px;align-items:center">
+        <div class="jar" style="pointer-events:none">${jarSVG({ color: d.color, img: preview, emoji: preview ? "" : d.emoji })}<span class="jar-label">${esc(d.name || "jar name")}</span></div>
+        <div class="grow">
+          <label class="field"><span>Name</span><input id="jn" value="${esc(d.name)}" placeholder="Sweet Treats"></label>
+          <label class="field"><span>Emoji</span><input id="je" value="${esc(d.emoji)}" maxlength="4" style="width:80px;text-align:center;font-size:1.3rem"></label>
+        </div>
+      </div>
+      <div class="field"><span>Color</span><div class="pick-grid">${JAR_COLORS.map((c) => `<button class="swatch ${c === d.color ? "sel" : ""}" data-jc="${c}" style="background:${c}"></button>`).join("")}</div></div>
+      <div class="field"><span>Photo inside the jar (optional)</span><div class="row"><button class="btn soft small" id="jimg">📷 ${preview ? "Change" : "Add"} photo</button>${preview ? `<button class="btn ghost small" id="jimg-rm">Remove</button>` : ""}</div></div>`;
+  };
+  draw();
+  const sync = () => { d.name = $("#jn", el).value; d.emoji = $("#je", el).value || "🍯"; };
+  el.addEventListener("input", () => { sync(); const l = $(".jar-label", el); if (l) l.textContent = d.name || "jar name"; });
+  el.addEventListener("click", async (e) => {
+    const t = e.target;
+    if (t.closest("[data-x]")) return close();
+    const c = t.closest("[data-jc]"); if (c) { sync(); d.color = c.dataset.jc; draw(); return; }
+    if (t.closest("#jimg")) { sync(); const f = await pickFile(); if (!f) return; imgBlob = await compressImage(f, 600); preview = URL.createObjectURL(imgBlob); draw(); return; }
+    if (t.closest("#jimg-rm")) { sync(); imgBlob = null; preview = null; d.image_path = null; draw(); return; }
+    if (t.closest("#jar-del")) {
+      if (!confirm(`Delete the "${d.name}" jar? Recipes inside stay in the book (just without a jar).`)) return;
+      try { await S.store.deleteJar(d.id); S.jars = S.jars.filter((x) => x.id !== d.id); S.recipes.forEach((r) => { if (r.jar_id === d.id) r.jar_id = null; }); if (S.filter === d.id) S.filter = "all"; close(); route(); } catch { toast("Couldn't delete 😢"); }
+      return;
+    }
+    if (t.closest("#jar-save")) {
+      sync(); if (!d.name.trim()) { toast("Name the jar 💕"); return; }
+      try {
+        const old = j?.image_path;
+        if (imgBlob) d.image_path = await S.store.uploadFile(imgBlob, "jars");
+        const saved = await S.store.saveJar(d);
+        if (old && old !== saved.image_path) S.store.removeFile(old).catch(() => {});
+        const i = S.jars.findIndex((x) => x.id === saved.id); if (i >= 0) S.jars[i] = saved; else S.jars.push(saved);
+        await refreshUrls(); close(); toast("Jar saved 🫙"); route();
+      } catch (err) { console.error(err); toast("Couldn't save 😢"); }
+    }
+  });
+}
+
+/* ---------- settings ---------- */
+function openSettings(focus) {
+  const { el, close } = sheet(`
+    <div class="sheet-head"><h2>Settings ✨</h2><button class="icon-btn" data-x aria-label="Close">✕</button></div>
+    <div id="st"></div>`, { onClose: () => route() });
+  const draw = () => {
+    const s = S.settings, intro = introMode(), key = currentThemeKey();
+    $("#st", el).innerHTML = `
+    <div class="settings-group" id="sg-cover"><h3>📕 The cover</h3>
+      <div class="mini-preview">${coverHTML()}</div>
+      <label class="field"><span>Name on the cover</span><input id="s-title" value="${esc(s.title)}" maxlength="24"></label>
+      <label class="field"><span>Little line underneath</span><input id="s-sub" value="${esc(s.subtitle)}" maxlength="40"></label>
+      <div class="field"><span>Engraving</span><div class="seg">${[["deboss", "Pressed in"], ["gold", "Gold foil"], ["silver", "Silver foil"]].map(([k, l]) => `<button data-eng="${k}" class="${s.engraving === k ? "sel" : ""}">${l}</button>`).join("")}</div></div>
+      <div class="field"><span>Cover color</span><div class="pick-grid">${COVER_COLORS.map((c) => `<button class="swatch ${c === s.coverColor ? "sel" : ""}" data-cc="${c}" style="background:${c}"></button>`).join("")}<label class="swatch" style="display:grid;place-items:center;background:conic-gradient(red,orange,yellow,lime,cyan,blue,magenta,red);cursor:pointer" title="Any color"><input type="color" id="s-cc" value="${esc(s.coverColor)}" style="opacity:0;width:0;height:0"></label></div></div>
+      <div class="field"><span>Emblem</span><div class="pick-grid">${EMBLEMS.map((e) => `<button class="swatch ${e === s.emblem ? "sel" : ""}" data-em="${e}" style="background:var(--paper);font-size:1.2rem">${e}</button>`).join("")}</div></div>
+      <div class="field"><span>Or a photo on the cover</span><div class="row"><button class="btn soft small" id="s-photo">📷 ${s.coverPhoto ? "Change" : "Add"} photo</button>${s.coverPhoto ? `<button class="btn ghost small" id="s-photo-rm">Use emblem instead</button>` : ""}</div></div>
+      <div class="field"><span>Bookmark ribbon</span><div class="pick-grid">${RIBBON_COLORS.map((c) => `<button class="swatch ${c === s.bookmark ? "sel" : ""}" data-bm="${c}" style="background:${c}"></button>`).join("")}</div></div>
+      <div class="field"><span>Gift ribbon (intro)</span><div class="pick-grid">${RIBBON_COLORS.map((c) => `<button class="swatch ${c === s.gift ? "sel" : ""}" data-gf="${c}" style="background:${c}"></button>`).join("")}</div></div>
+      <label class="field"><span>Greeting name</span><input id="s-greet" value="${esc(s.greetName)}" maxlength="24"></label>
+    </div>
+
+    <div class="settings-group"><h3>🎨 Look & feel</h3>
+      <div class="settings-row"><span>Theme</span><div class="seg"><button data-tm="auto" class="${s.themeMode !== "manual" ? "sel" : ""}">🍂 Follow the seasons</button><button data-tm="manual" class="${s.themeMode === "manual" ? "sel" : ""}">Pick one</button></div></div>
+      ${s.themeMode === "manual" ? `<div class="pick-grid" style="margin:6px 0 10px">${Object.entries(THEMES).map(([k, t]) => `<button class="theme-tile ${k === s.theme ? "sel" : ""}" data-th="${k}" style="background:${t.c.bg};color:${t.c.ink}"><span>${t.emoji} ${esc(t.name)}</span><span class="dots"><i style="background:${t.c.accent}"></i><i style="background:${t.c.bg2}"></i><i style="background:${t.c.chip}"></i></span></button>`).join("")}</div>`
+        : `<div class="muted" style="font-size:.88rem;margin:-2px 0 8px">Right now: ${THEMES[key].emoji} ${esc(THEMES[key].name)} — it changes by itself every season.</div>`}
+      <div class="settings-row"><span>Time of day</span><div class="seg">${[["auto", "Auto 🌗"], ["day", "Day ☀️"], ["night", "Night 🌙"]].map(([k, l]) => `<button data-dm="${k}" class="${(s.dayMode || "auto") === k ? "sel" : ""}">${l}</button>`).join("")}</div></div>
+      <div class="settings-row"><span>Background pattern</span><div class="seg">${[["off", "Off"], ["subtle", "Subtle"], ["cozy", "Cozy"]].map(([k, l]) => `<button data-pt="${k}" class="${(s.pattern || "subtle") === k ? "sel" : ""}">${l}</button>`).join("")}</div></div>
+      <div class="settings-row"><span>Floating snow, petals & leaves</span><label class="switch"><input type="checkbox" id="s-fl" ${s.floaties !== false ? "checked" : ""}></label></div>
+    </div>
+
+    <div class="settings-group"><h3>🎀 Opening</h3>
+      <div class="muted" style="font-size:.85rem;margin-bottom:8px">Saved on this device only.</div>
+      <div class="seg" style="margin-bottom:8px">${[["ribbon", "Ribbon & flip 🎀"], ["cover", "Just the cover"], ["none", "Straight to recipes"]].map(([k, l]) => `<button data-in="${k}" class="${intro === k ? "sel" : ""}">${l}</button>`).join("")}</div>
+      <div class="settings-row"><span>Page sounds</span><label class="switch"><input type="checkbox" id="s-snd" ${soundsOn() ? "checked" : ""}></label></div>
+      <div class="settings-row"><span>Timer pop-up alerts</span><button class="btn soft small" id="s-notif">${"Notification" in window && Notification.permission === "granted" ? "On ✓" : "Turn on"}</button></div>
+    </div>
+
+    <div class="settings-group"><h3>🫙 Jars</h3>
+      ${S.jars.map((j) => `<div class="settings-row"><span>${esc(j.emoji)} ${esc(j.name)}</span><button class="btn soft small" data-ej="${esc(j.id)}">Edit</button></div>`).join("")}
+      <button class="btn soft small" id="s-newjar" style="margin-top:6px">＋ New jar</button>
+    </div>
+
+    <div class="settings-group"><h3>👤 Account</h3>
+      ${S.store.kind === "supabase" ? `<div class="settings-row"><span class="muted">${esc(S.store.email())}</span><button class="btn soft small" id="s-out">Sign out</button></div>` : `<div class="muted">Saved on this device only (local mode).</div>`}
+      <div class="muted hand" style="font-size:1.3rem;text-align:center;margin-top:12px">made with love for ${esc(s.greetName || s.title)} 💕</div>
+    </div>`;
+  };
+  draw();
+  if (focus === "cover") setTimeout(() => $("#s-title", el)?.focus(), 300);
+  const redrawPreview = () => { const p = $(".mini-preview", el); if (p) p.innerHTML = coverHTML(); };
+  el.addEventListener("input", (e) => {
+    const id = e.target.id;
+    if (id === "s-title") { updateSettings({ title: e.target.value || "Sille" }); redrawPreview(); }
+    if (id === "s-sub") { updateSettings({ subtitle: e.target.value }); redrawPreview(); }
+    if (id === "s-greet") updateSettings({ greetName: e.target.value });
+    if (id === "s-cc") { updateSettings({ coverColor: e.target.value }); redrawPreview(); }
+  });
+  el.addEventListener("change", (e) => {
+    if (e.target.id === "s-fl") updateSettings({ floaties: e.target.checked });
+    if (e.target.id === "s-snd") { local.set("sounds", e.target.checked); if (e.target.checked) playPop(); }
+  });
+  el.addEventListener("click", async (e) => {
+    const t = e.target, ds = (k) => t.closest(`[data-${k}]`)?.dataset[k];
+    if (t.closest("[data-x]")) return close();
+    let v;
+    if ((v = ds("eng"))) { updateSettings({ engraving: v }); return draw(); }
+    if ((v = ds("cc"))) { updateSettings({ coverColor: v }); return draw(); }
+    if ((v = ds("em"))) { updateSettings({ emblem: v }); return draw(); }
+    if ((v = ds("bm"))) { updateSettings({ bookmark: v }); return draw(); }
+    if ((v = ds("gf"))) { updateSettings({ gift: v }); return draw(); }
+    if ((v = ds("tm"))) { updateSettings({ themeMode: v, theme: S.settings.theme || currentThemeKey() }); return draw(); }
+    if ((v = ds("th"))) { updateSettings({ theme: v }); return draw(); }
+    if ((v = ds("dm"))) { updateSettings({ dayMode: v }); return draw(); }
+    if ((v = ds("pt"))) { updateSettings({ pattern: v }); return draw(); }
+    if ((v = ds("in"))) { local.set("intro", v); return draw(); }
+    if ((v = ds("ej"))) { close(); return openJarEditor(jarById(v)); }
+    if (t.closest("#s-newjar")) { close(); return openJarEditor(null); }
+    if (t.closest("#s-notif")) { if ("Notification" in window) { await Notification.requestPermission(); draw(); } else toast("Not supported on this device"); return; }
+    if (t.closest("#s-out")) { await S.store.signOut(); close(); location.hash = ""; location.reload(); return; }
+    if (t.closest("#s-photo")) {
+      const f = await pickFile(); if (!f) return; toast("Uploading… 📷");
+      try { const blob = await compressImage(f, 900); const old = S.settings.coverPhoto; const p = await S.store.uploadFile(blob, "cover"); await refreshUrls([p]); updateSettings({ coverPhoto: p }); if (old) S.store.removeFile(old).catch(() => {}); draw(); }
+      catch { toast("Couldn't upload 😢"); }
+      return;
+    }
+    if (t.closest("#s-photo-rm")) { const old = S.settings.coverPhoto; updateSettings({ coverPhoto: null }); if (old) S.store.removeFile(old).catch(() => {}); return draw(); }
+  });
+}
+
+/* ============================================================
+   BOOT
+   ============================================================ */
+function startApp() {
+  $("#loading").style.opacity = 0; setTimeout(() => $("#loading")?.remove(), 500);
+  drawTimers();
+  const h = location.hash;
+  if (!h || h === "#/" || h === "#") {
+    if (introMode() === "none") { S.introPending = false; return go("#/book"); }
+  }
+  route();
+}
+function injectPaperShapes() {
+  const zig = [], n = 24;
+  for (let i = 0; i <= n; i++) zig.push(`${(i * 100 / n).toFixed(2)}% ${i % 2 ? "7px" : "0px"}`);
+  for (let i = n; i >= 0; i--) zig.push(`${(i * 100 / n).toFixed(2)}% calc(100% - ${i % 2 ? "7px" : "0px"})`);
+  const torn = ["0% 0%", "100% 0%"]; const jag = [6, 2, 9, 4, 11, 3, 7, 1, 10, 5, 8, 2, 12, 4, 6, 9, 3, 10, 5, 7];
+  for (let i = jag.length - 1; i >= 0; i--) torn.push(`${(i * 100 / (jag.length - 1)).toFixed(2)}% calc(100% - ${jag[i]}px)`);
+  const st = document.createElement("style");
+  st.textContent = `.p-receipt{clip-path:polygon(${zig.join(",")})}.p-torn{clip-path:polygon(${torn.join(",")})}`;
+  document.head.appendChild(st);
+}
+async function boot() {
+  injectPaperShapes();
+  applyTheme(true);
+  const cfg = window.COOKBOOK_CONFIG || {};
+  const useLocal = /[?&]local\b/.test(location.search) || !cfg.supabaseUrl || !cfg.supabaseKey;
+  S.store = useLocal ? new LocalStore() : new SupaStore(cfg);
+  try {
+    const signedIn = await S.store.init();
+    if (useLocal || signedIn) return afterLogin();
+    $("#loading").remove(); renderAuth("in");
+    S.store.sb.auth.onAuthStateChange((ev, session) => { if (ev === "SIGNED_IN" && currentView === "auth") { S.store.session = session; afterLogin(); } });
+  } catch (e) {
+    console.error(e); $("#loading")?.remove();
+    app().innerHTML = `<div class="auth-wrap"><div class="auth-card"><div class="big-emoji">🥺</div><h1>Oops</h1><p class="muted">${esc(e.message || "Something went wrong")}</p><button class="btn" onclick="location.reload()">Try again</button></div></div>`;
+  }
+}
+// keep the theme fresh (time of day / season) and data fresh when coming back
+setInterval(() => S.settings && applyTheme(), 60000);
+document.addEventListener("visibilitychange", async () => {
+  if (document.visibilityState !== "visible" || !S.store || Date.now() - S.lastLoad < 30000) return;
+  if (currentView !== "book") return;
+  try { await loadAll(); renderCards(); } catch {}
+});
+if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(() => {});
+boot();
+})();

@@ -1,0 +1,59 @@
+# 📖 Sille's Cookbook
+
+A cute little online recipe book, made for Sille 💕
+
+It works on phones and computers. On a phone, open the site and tap **Share → Add to Home Screen** (iPhone) or **⋮ → Install app** (Android), and it opens full screen like a real app.
+
+## What's inside
+
+- **Ribbon intro 🎀**: the book starts wrapped in a satin ribbon. Pull the bow to untie it, and the cover flips open with a soft paper-flutter sound. You can skip it, and a switch on the same page turns it off. The switch is also in Settings.
+- **Editable cover**: change the engraved name, the line underneath, and the cover color. The lettering can be pressed in, gold foil or silver foil. You can also pick an emblem or put a photo on the cover, and change the bookmark and gift-ribbon colors.
+- **Jars on a shelf 🫙**: these are collections like "Sweet Treats" and "Breakfast". Each jar has its own color and emoji, and can hold a photo inside.
+- **Note designer 📝**: notes come in ready-made designs (sticky note, love note, notebook page, Grandma's card, kraft tag, café chalkboard, receipt, grid journal, dreamy cloud, torn page). Every part can be changed: paper, paper and ink colors, handwriting font, size, alignment, tape, washi tape, pin or paperclip, a sticker and a little tilt. Save a look as **★ My design** to reuse it, and tap any note to edit it later.
+- **Flip cards**: the front shows the photo, name and time. Tap a card to flip it and see the ingredients with amounts, plus a servings − / + switch.
+- **Recipe pages**: a tickable ingredient list, numbered steps, and ⏱ timer buttons that appear on their own when a step mentions minutes.
+- **Photos 📸** (as polaroids), **voice memos 🎙️** and **sticky notes 📝** on every recipe.
+- **Timers**: you can run several at once. They chime, vibrate, and keep going if you reload the page.
+- **Cook mode 👩‍🍳**: big text, one step at a time, swipe to move between steps, and the screen stays awake.
+- **Themes**: the theme follows the seasons automatically (❄️ Snowy Cocoa, 🌸 Cherry Blossom, 🍋 Lemon Picnic, 🍁 Maple Café), or you can pick one, including Strawberry Milk, Matcha Café and Grandma's Recipe Box. Night mode can switch on by itself in the evening. The background pattern and the floating snow, petals or leaves can be adjusted or turned off.
+
+## How it's built
+
+- Plain HTML, CSS and JavaScript, with no build step. That's why it runs directly on GitHub Pages.
+- [Supabase](https://supabase.com) stores the data (tables prefixed `cb_`) and keeps photos and voice memos in a private `cookbook` storage bucket.
+- Only signed-in people who entered the **secret book code** once can see or change anything (enforced with row level security).
+- `?local` at the end of the URL runs a demo that saves only on that device. It's handy for testing.
+
+## Put it online with GitHub Pages
+
+1. In your **CookBook** repository, upload all of these files (the files themselves, not the folder they're in).
+2. Go to the repository's **Settings → Pages**. Under "Build and deployment", choose **Deploy from a branch**, then **main** and **/ (root)**, and save.
+3. After a minute, the site is at `https://YOUR-USERNAME.github.io/CookBook/` (the capital letters matter).
+4. In Supabase, open **Authentication → URL Configuration**:
+   - Set **Site URL** to that address.
+   - Add the same address under **Redirect URLs**.
+
+   This makes the confirmation and magic-link emails come back to the cookbook.
+
+## First time signing in
+
+1. Open the site, then sign in, or create an account with email and password.
+2. Enter the secret book code. It's kept in the database, not in this repo.
+3. That's it. Each person only does this once per account.
+
+To change the code, run this in the Supabase SQL editor:
+
+```sql
+update public.cb_secret set join_code = 'new-secret-code' where id = 1;
+```
+
+## Files
+
+| File | What it is |
+|---|---|
+| `index.html` | The page |
+| `styles.css` | All the cute 🎀 |
+| `app.js` | The app |
+| `config.js` | Supabase address and publishable key (safe to be public) |
+| `sw.js`, `manifest.webmanifest`, `icon*` | Lets it install like a phone app |
+| `supabase/schema.sql` | The database setup, if you ever need to rebuild it |
