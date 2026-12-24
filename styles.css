@@ -874,3 +874,12 @@ body.on-book #timers { bottom: calc(96px + var(--safe-bottom)); }
   .dz-stage .pn { max-height: 24dvh; min-height: 90px; }
   .dz-text textarea { min-height: 76px; }
 }
+/* sign-in + account bits */
+.pw-wrap { position: relative; }
+.pw-wrap input { padding-right: 48px; }
+.pw-eye { position: absolute; right: 8px; top: 50%; transform: translateY(-50%); width: 36px; height: 36px; border-radius: 50%; font-size: 1rem; opacity: .7; }
+.auth-switch button { margin-top: 6px; }
+.invite-box { padding: 14px; border-radius: 16px; background: var(--accent-soft); margin-bottom: 10px; }
+.invite-link { font-size: .75rem; word-break: break-all; margin-top: 8px; user-select: all; -webkit-user-select: all; }
+.mini-details { padding: 10px 0; border-bottom: 1.5px dashed var(--chip); }
+.mini-details summary { cursor: pointer; font-weight: 800; }

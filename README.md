@@ -35,17 +35,18 @@ It works on phones and computers. On a phone, open the site and tap **Share → 
 
    This makes the confirmation and magic-link emails come back to the cookbook.
 
-## First time signing in
+## Inviting Sille (or anyone)
 
-1. Open the site, then sign in, or create an account with email and password.
-2. Enter the secret book code. It's kept in the database, not in this repo.
-3. That's it. Each person only does this once per account.
+1. Open the cookbook and sign in yourself first. Type any email and password and tap **Let me in**. That one button works for both new and returning people.
+2. Go to **Settings → Account → 💌 Share invite link** and send her the link.
+3. She taps it, picks an email and password, and she's in. She never has to type a code.
 
-To change the code, run this in the Supabase SQL editor:
+Other options in **Settings → Account**:
+- **Book code:** change it if an invite link ever ends up somewhere it shouldn't. Old links stop working, and people already inside stay in.
+- **Change my password**
+- **Forgot password?** On the sign-in screen, this emails a one-tap sign-in link.
 
-```sql
-update public.cb_secret set join_code = 'new-secret-code' where id = 1;
-```
+Depending on your Supabase settings, new accounts may get a "confirm your email" message first. That's one tap in the email, and then the cookbook opens by itself.
 
 ## Files
 

@@ -281,8 +281,18 @@ class SupaStore {
   async isMember() { return this.ok(await this.sb.rpc("cb_is_member")); }
   async join(code) { return this.ok(await this.sb.rpc("cb_join", { code })); }
   async signIn(email, password) { const r = await this.sb.auth.signInWithPassword({ email, password }); this.ok(r); this.session = r.data.session; }
-  async signUp(email, password) { const r = await this.sb.auth.signUp({ email, password, options: { emailRedirectTo: location.href.split("#")[0] } }); this.ok(r); this.session = r.data.session; return !!r.data.session; }
-  async magic(email) { this.ok(await this.sb.auth.signInWithOtp({ email, options: { emailRedirectTo: location.href.split("#")[0], shouldCreateUser: true } })); }
+  siteUrl() { return location.origin + location.pathname; }
+  async signUp(email, password) {
+    const r = await this.sb.auth.signUp({ email, password, options: { emailRedirectTo: this.siteUrl() } }); this.ok(r);
+    this.session = r.data.session;
+    const existing = !!r.data.user && Array.isArray(r.data.user.identities) && r.data.user.identities.length === 0;
+    return { session: r.data.session, existing };
+  }
+  async resend(email) { this.ok(await this.sb.auth.resend({ type: "signup", email, options: { emailRedirectTo: this.siteUrl() } })); }
+  async magic(email) { this.ok(await this.sb.auth.signInWithOtp({ email, options: { emailRedirectTo: this.siteUrl(), shouldCreateUser: false } })); }
+  async setPassword(pw) { this.ok(await this.sb.auth.updateUser({ password: pw })); }
+  async getCode() { return this.ok(await this.sb.rpc("cb_get_code")); }
+  async setCode(code) { return this.ok(await this.sb.rpc("cb_set_code", { new_code: code })); }
   async signOut() { await this.sb.auth.signOut(); }
   email() { return this.session?.user?.email || ""; }
   async getSettings() { const d = this.ok(await this.sb.from("cb_settings").select("data").eq("id", 1).maybeSingle()); return d?.data || {}; }
@@ -475,61 +485,104 @@ function setView(name, html) {
 /* ============================================================
    AUTH VIEWS
    ============================================================ */
-function renderAuth(mode = "in", msg = "") {
+const inviteCode = () => local.get("invite", "");
+function friendlyAuthError(err) {
+  const m = (err && err.message) || "";
+  if (/rate limit/i.test(m)) return "Too many emails just now, please try again in a little while 🙈";
+  if (/password.*(at least|short|characters)/i.test(m)) return "Password needs at least 6 characters";
+  if (/invalid.*email/i.test(m)) return "That email doesn't look quite right";
+  if (/network|fetch/i.test(m)) return "Can't reach the cookbook, check your internet 📶";
+  return m || "Something went wrong 😢";
+}
+function renderAuth(msg = "", opts = {}) {
+  currentView = "auth";
+  const invited = !!inviteCode();
+  app().innerHTML = `
+  <div class="auth-wrap"><div class="auth-card view-enter">
+    <div class="big-emoji">${invited ? "💌" : "📖"}</div>
+    <h1>${esc(S.settings.title || "Sille")}'s Cookbook</h1>
+    <div class="hand muted" style="font-size:1.4rem">${invited ? "you're invited! pick an email & password" : "welcome, cutie 🍓"}</div>
+    <form id="auth-form">
+      <label class="field"><span>Email</span><input type="email" name="email" autocomplete="email" required value="${esc(opts.email || "")}"></label>
+      <label class="field"><span>Password</span>
+        <div class="pw-wrap"><input type="password" name="password" minlength="6" autocomplete="current-password" required placeholder="at least 6 characters"><button type="button" class="pw-eye" aria-label="Show password">👁️</button></div></label>
+      <button class="btn" type="submit">Let me in ✨</button>
+    </form>
+    <div class="auth-msg" id="auth-msg">${esc(msg)}</div>
+    <div class="auth-switch muted">New here or returning, same button 💕<br><button id="forgot">Forgot password? Email me a sign-in link</button></div>
+  </div></div>`;
+  const form = $("#auth-form"), msgEl = $("#auth-msg");
+  const say = (t) => { msgEl.textContent = t; };
+  $(".pw-eye").onclick = () => { const i = form.password; i.type = i.type === "password" ? "text" : "password"; };
+  $("#forgot").onclick = async () => {
+    const email = form.email.value.trim(); if (!email) { say("Type your email first, then tap this again 💌"); form.email.focus(); return; }
+    try { await S.store.magic(email); say("Sent! Open the email on this device and tap the link 💌"); } catch (e) { say(friendlyAuthError(e)); }
+  };
+  form.onsubmit = async (e) => {
+    e.preventDefault(); const email = form.email.value.trim(), pw = form.password.value;
+    const btn = form.querySelector("button[type=submit]"); btn.disabled = true; btn.textContent = "One sec…"; say("");
+    const done = () => { btn.disabled = false; btn.textContent = "Let me in ✨"; };
+    try {
+      await S.store.signIn(email, pw); return afterLogin();
+    } catch (err) {
+      const m = err.message || "";
+      if (/not confirmed/i.test(m)) { done(); return renderConfirm(email); }
+      if (!/invalid login credentials/i.test(m)) { done(); return say(friendlyAuthError(err)); }
+    }
+    // no account with that email + password: try making one
+    try {
+      const r = await S.store.signUp(email, pw);
+      if (r.session) return afterLogin();
+      if (r.existing) { done(); return say("That email already has an account, but the password didn't match. Try again, or tap \"Forgot password\" below 💕"); }
+      done(); return renderConfirm(email);
+    } catch (err) { done(); say(friendlyAuthError(err)); }
+  };
+}
+function renderConfirm(email) {
   currentView = "auth";
   app().innerHTML = `
   <div class="auth-wrap"><div class="auth-card view-enter">
-    <div class="big-emoji">📖</div>
-    <h1>${esc(S.settings.title || "Sille")}'s Cookbook</h1>
-    <div class="hand muted" style="font-size:1.35rem">${mode === "up" ? "make a little account 💕" : mode === "magic" ? "we'll email you a magic link ✨" : "welcome back, cutie 🍓"}</div>
-    <form id="auth-form">
-      <label class="field"><span>Email</span><input type="email" name="email" autocomplete="email" required></label>
-      ${mode !== "magic" ? `<label class="field"><span>Password</span><input type="password" name="password" minlength="6" autocomplete="${mode === "up" ? "new-password" : "current-password"}" required></label>` : ""}
-      <button class="btn" type="submit">${mode === "up" ? "Create account" : mode === "magic" ? "Send magic link" : "Open the book"}</button>
-    </form>
-    <div class="auth-msg">${esc(msg)}</div>
-    <div class="auth-switch">
-      ${mode !== "in" ? `<button data-m="in">I have a password</button>` : `<button data-m="up">Create an account</button>`}
-      ${mode !== "magic" ? ` · <button data-m="magic">Email me a link</button>` : ""}
-    </div>
+    <div class="big-emoji">📬</div>
+    <h1>One tiny step</h1>
+    <p class="muted">We sent an email to <b>${esc(email)}</b>.<br>Tap the link inside it <b>on this device</b> and the cookbook opens by itself.</p>
+    <div class="hand muted" style="font-size:1.3rem">(check spam too, just in case 🙈)</div>
+    <div class="auth-msg" id="auth-msg"></div>
+    <div class="auth-switch"><button id="resend">Send it again</button> · <button id="back">Back</button></div>
   </div></div>`;
-  app().onclick = (e) => { const b = e.target.closest("[data-m]"); if (b) renderAuth(b.dataset.m); };
-  $("#auth-form").onsubmit = async (e) => {
-    e.preventDefault(); const f = new FormData(e.target); const email = f.get("email").trim(), pw = f.get("password");
-    const btn = e.target.querySelector("button"); btn.disabled = true; btn.textContent = "One sec…";
-    try {
-      if (mode === "in") { await S.store.signIn(email, pw); return afterLogin(); }
-      if (mode === "up") { const has = await S.store.signUp(email, pw); if (has) return afterLogin(); return renderAuth("in", "Check your email to confirm, then sign in here 💌"); }
-      await S.store.magic(email); renderAuth("magic", "Magic link sent! Open it on this device 💌");
-    } catch (err) { renderAuth(mode, err.message || "Something went wrong"); }
-  };
+  $("#back").onclick = () => renderAuth("", { email });
+  $("#resend").onclick = async () => { try { await S.store.resend(email); $("#auth-msg").textContent = "Sent again 💌"; } catch (e) { $("#auth-msg").textContent = friendlyAuthError(e); } };
 }
 function renderJoin(msg = "") {
   currentView = "join";
   app().innerHTML = `
   <div class="auth-wrap"><div class="auth-card view-enter">
-    <div class="big-emoji">🔐</div>
-    <h1>Secret book code</h1>
-    <div class="muted">Type the little code to unlock the cookbook. You only need to do this once.</div>
+    <div class="big-emoji">🗝️</div>
+    <h1>Almost in!</h1>
+    <div class="muted">This cookbook is private. Open the <b>invite link</b> you were sent, or type the book code here. You only do this once.</div>
     <form id="join-form">
-      <label class="field"><span>Book code</span><input name="code" autocomplete="off" autocapitalize="off" required placeholder="sille-…"></label>
+      <label class="field"><span>Book code</span><input name="code" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" required></label>
       <button class="btn" type="submit">Unlock 🗝️</button>
     </form>
     <div class="auth-msg">${esc(msg)}</div>
-    <div class="auth-switch muted">Signed in as ${esc(S.store.email())} · <button id="so">Sign out</button></div>
+    <div class="auth-switch muted">Signed in as ${esc(S.store.email())} · <button id="so">Use another account</button></div>
   </div></div>`;
-  $("#so").onclick = async () => { await S.store.signOut(); renderAuth("in"); };
+  $("#so").onclick = async () => { await S.store.signOut(); renderAuth(); };
   $("#join-form").onsubmit = async (e) => {
     e.preventDefault(); const code = new FormData(e.target).get("code");
     try { if (await S.store.join(code)) { toast("Welcome to the cookbook 💕"); afterLogin(); } else renderJoin("Hmm, that code isn't right 🙈"); }
-    catch (err) { renderJoin(err.message); }
+    catch (err) { renderJoin(friendlyAuthError(err)); }
   };
 }
 async function afterLogin() {
   try {
-    if (S.store.kind === "supabase" && !(await S.store.isMember())) return renderJoin();
+    if (S.store.kind === "supabase" && !(await S.store.isMember())) {
+      const inv = inviteCode();
+      if (inv && (await S.store.join(inv))) { local.set("invite", ""); toast("Welcome to the cookbook 💕"); }
+      else return renderJoin(inv ? "That invite link has expired, ask for a new one 💌" : "");
+    }
+    local.set("invite", "");
     await loadAll(); startApp();
-  } catch (e) { console.error(e); renderAuth("in", e.message || "Couldn't load the cookbook"); }
+  } catch (e) { console.error(e); renderAuth(friendlyAuthError(e)); }
 }
 
 /* ============================================================
@@ -1353,12 +1406,29 @@ function openSettings(focus) {
     </div>
 
     <div class="settings-group"><h3>👤 Account</h3>
-      ${S.store.kind === "supabase" ? `<div class="settings-row"><span class="muted">${esc(S.store.email())}</span><button class="btn soft small" id="s-out">Sign out</button></div>` : `<div class="muted">Saved on this device only (local mode).</div>`}
+      ${S.store.kind === "supabase" ? `
+        <div class="invite-box">
+          <div><b>Invite someone 💌</b><div class="muted" style="font-size:.85rem">Send this link. They tap it, pick an email & password, and they're in.</div></div>
+          <div class="row wrap" style="margin-top:10px"><button class="btn small" id="s-invite">💌 Share invite link</button><button class="btn soft small" id="s-copy">Copy link</button></div>
+          <div class="invite-link muted" id="s-link"></div>
+        </div>
+        <details class="mini-details"><summary>Book code</summary>
+          <div class="muted" style="font-size:.85rem;margin:6px 0">The invite link uses this code. Change it and old invite links stop working (people already inside stay in).</div>
+          <div class="row"><input class="input grow" id="s-code" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="loading…"><button class="btn soft small" id="s-code-save">Save</button></div>
+        </details>
+        <details class="mini-details"><summary>Change my password</summary>
+          <div class="row" style="margin-top:8px"><input class="input grow" type="password" id="s-pw" minlength="6" autocomplete="new-password" placeholder="new password (6+ characters)"><button class="btn soft small" id="s-pw-save">Save</button></div>
+        </details>
+        <div class="settings-row"><span class="muted">${esc(S.store.email())}</span><button class="btn soft small" id="s-out">Sign out</button></div>` : `<div class="muted">Saved on this device only (local mode).</div>`}
       <div class="muted hand" style="font-size:1.3rem;text-align:center;margin-top:12px">made with love for ${esc(s.greetName || s.title)} 💕</div>
     </div>`;
   };
   draw();
   if (focus === "cover") setTimeout(() => $("#s-title", el)?.focus(), 300);
+  el.addEventListener("toggle", async (e) => {
+    const inp = e.target.querySelector?.("#s-code"); if (!inp || !e.target.open || inp.value) return;
+    try { inp.value = (await S.store.getCode()) || ""; } catch {}
+  }, true);
   const redrawPreview = () => { const p = $(".mini-preview", el); if (p) p.innerHTML = coverHTML(); };
   el.addEventListener("input", (e) => {
     const id = e.target.id;
@@ -1388,6 +1458,26 @@ function openSettings(focus) {
     if ((v = ds("ej"))) { close(); return openJarEditor(jarById(v)); }
     if (t.closest("#s-newjar")) { close(); return openJarEditor(null); }
     if (t.closest("#s-notif")) { if ("Notification" in window) { await Notification.requestPermission(); draw(); } else toast("Not supported on this device"); return; }
+    if (t.closest("#s-invite") || t.closest("#s-copy")) {
+      try {
+        const code = await S.store.getCode(); if (!code) return toast("Couldn't make a link 😢");
+        const link = `${location.origin}${location.pathname}#/invite/${encodeURIComponent(code)}`;
+        $("#s-link", el).textContent = link;
+        if (t.closest("#s-invite") && navigator.share) { try { await navigator.share({ title: `${S.settings.title}'s Cookbook`, text: "Come cook with me 💕", url: link }); } catch {} return; }
+        await navigator.clipboard.writeText(link); toast("Invite link copied 💌");
+      } catch (e) { toast("Couldn't copy, press and hold the link below to copy it"); }
+      return;
+    }
+    if (t.closest("#s-code-save")) {
+      const v = $("#s-code", el).value.trim(); if (v.length < 4) return toast("Make it at least 4 characters");
+      try { (await S.store.setCode(v)) ? toast("Book code updated 🗝️") : toast("Couldn't change it 😢"); $("#s-link", el).textContent = ""; } catch { toast("Couldn't change it 😢"); }
+      return;
+    }
+    if (t.closest("#s-pw-save")) {
+      const v = $("#s-pw", el).value; if (v.length < 6) return toast("Password needs at least 6 characters");
+      try { await S.store.setPassword(v); $("#s-pw", el).value = ""; toast("Password changed 🔒"); } catch (e) { toast(friendlyAuthError(e)); }
+      return;
+    }
     if (t.closest("#s-out")) { await S.store.signOut(); close(); location.hash = ""; location.reload(); return; }
     if (t.closest("#s-photo")) {
       const f = await pickFile(); if (!f) return; toast("Uploading… 📷");
@@ -1403,7 +1493,7 @@ function openSettings(focus) {
    BOOT
    ============================================================ */
 function startApp() {
-  $("#loading").style.opacity = 0; setTimeout(() => $("#loading")?.remove(), 500);
+  const ld = $("#loading"); if (ld) { ld.style.opacity = 0; setTimeout(() => ld.remove(), 500); }
   drawTimers();
   const h = location.hash;
   if (!h || h === "#/" || h === "#") {
@@ -1424,13 +1514,15 @@ function injectPaperShapes() {
 async function boot() {
   injectPaperShapes();
   applyTheme(true);
+  const inv = location.hash.match(/^#\/invite\/(.+)$/);
+  if (inv) { local.set("invite", decodeURIComponent(inv[1])); history.replaceState(null, "", location.pathname + location.search + "#/"); }
   const cfg = window.COOKBOOK_CONFIG || {};
   const useLocal = /[?&]local\b/.test(location.search) || !cfg.supabaseUrl || !cfg.supabaseKey;
   S.store = useLocal ? new LocalStore() : new SupaStore(cfg);
   try {
     const signedIn = await S.store.init();
     if (useLocal || signedIn) return afterLogin();
-    $("#loading").remove(); renderAuth("in");
+    $("#loading").remove(); renderAuth();
     S.store.sb.auth.onAuthStateChange((ev, session) => { if (ev === "SIGNED_IN" && currentView === "auth") { S.store.session = session; afterLogin(); } });
   } catch (e) {
     console.error(e); $("#loading")?.remove();

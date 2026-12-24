@@ -168,3 +168,22 @@ where not exists (select 1 from public.cb_jars);
 -- After running this, set your own secret book code (keep it out of GitHub):
 --   insert into public.cb_secret(id, join_code) values (1, 'your-secret-code')
 --   on conflict (id) do update set join_code = excluded.join_code;
+
+-- Invite link + changing the code from the app's Settings (members only)
+create or replace function public.cb_get_code()
+returns text language sql stable security definer set search_path = public
+as $$ select join_code from public.cb_secret where id = 1 and public.cb_is_member(); $$;
+
+create or replace function public.cb_set_code(new_code text)
+returns boolean language plpgsql security definer set search_path = public
+as $$
+begin
+  if not public.cb_is_member() then return false; end if;
+  if length(trim(coalesce(new_code, ''))) < 4 then return false; end if;
+  update public.cb_secret set join_code = trim(new_code) where id = 1;
+  return true;
+end; $$;
+revoke all on function public.cb_get_code() from public, anon;
+revoke all on function public.cb_set_code(text) from public, anon;
+grant execute on function public.cb_get_code() to authenticated;
+grant execute on function public.cb_set_code(text) to authenticated;
