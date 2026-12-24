@@ -217,3 +217,6 @@ begin
 end; $$;
 revoke all on function public.cb_claim() from public, anon;
 grant execute on function public.cb_claim() to authenticated;
+
+-- Hand-fixed ingredient keywords per recipe: {hide:[...], add:[...], map:{auto:fixed}}
+alter table public.cb_recipes add column if not exists kw_edits jsonb not null default '{}'::jsonb;

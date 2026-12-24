@@ -781,27 +781,61 @@ function kwEmoji(k) {
 }
 const PASTELS = ["#f7c5cf", "#f9dfa8", "#cfe3c4", "#c9dcf0", "#e3d3f3", "#ffd8bf", "#f4e6c8", "#d6eee9", "#f3b7a6", "#fbe1e3"];
 function pastelFor(s) { let h = 0; for (const c of String(s)) h = (h * 31 + c.charCodeAt(0)) >>> 0; return PASTELS[h % PASTELS.length]; }
-function recipeKeywords(r) {
+function autoKeywords(r) {
   const out = [];
   (r.ingredients || []).forEach((i) => String(i.name || "").split(/\s+(?:and|&|\+)\s+|\s*&\s*/i).forEach((part) => { const k = ingKeyword(part); if (k) out.push(k); }));
   return [...new Set(out)];
 }
+// keywords after the person's own fixes: {hide:[auto...], add:[...], map:{auto: fixed}}
+function recipeKeywords(r) {
+  const e = r.kw_edits || {}, hide = new Set(e.hide || []), map = e.map || {};
+  const ks = autoKeywords(r).filter((k) => !hide.has(k)).map((k) => map[k] || k).filter((k) => !hide.has(k));
+  return [...new Set([...ks, ...(e.add || [])])];
+}
+// the ones that matter for "what can I make" (staples skipped unless added by hand)
+function keyKw(r) { const add = new Set(r.kw_edits?.add || []); return recipeKeywords(r).filter((k) => !STAPLES.has(k) || add.has(k)); }
+function kwEditRemove(edits, r, k) {
+  const e = { hide: [...(edits.hide || [])], add: [...(edits.add || [])], map: { ...(edits.map || {}) } };
+  if (e.add.includes(k)) { e.add = e.add.filter((x) => x !== k); return e; }
+  autoKeywords({ ...r, kw_edits: {} }).forEach((a) => { if ((e.map[a] || a) === k && !e.hide.includes(a)) e.hide.push(a); });
+  if (!e.hide.includes(k)) e.hide.push(k);
+  return e;
+}
+function kwEditRename(edits, r, k, to) {
+  const e = { hide: [...(edits.hide || [])], add: [...(edits.add || [])], map: { ...(edits.map || {}) } };
+  to = String(to || "").toLowerCase().trim(); if (!to || to === k) return e;
+  if (e.add.includes(k)) { e.add = e.add.map((x) => (x === k ? to : x)); return e; }
+  autoKeywords({ ...r, kw_edits: {} }).forEach((a) => { if ((e.map[a] || a) === k) e.map[a] = to; });
+  e.hide = e.hide.filter((x) => x !== to);
+  return e;
+}
+function kwEditAdd(edits, k) {
+  const e = { hide: [...(edits.hide || [])], add: [...(edits.add || [])], map: { ...(edits.map || {}) } };
+  k = String(k || "").toLowerCase().trim(); if (!k) return e;
+  e.hide = e.hide.filter((x) => x !== k); if (!e.add.includes(k)) e.add.push(k);
+  return e;
+}
+function kwEditorHTML(r, editing) {
+  const ks = recipeKeywords(r);
+  return ks.map((k) => `<span class="kw ${editing ? "edit" : ""} ${!editing && S.pantry.size && [...S.pantry].some((s) => kwMatch(k, s)) ? "have" : ""}">${kwEmoji(k)} ${esc(k)}${editing ? `<button data-kwr="${esc(k)}" aria-label="Rename">✎</button><button data-kwx="${esc(k)}" aria-label="Remove">✕</button>` : ""}</span>`).join("")
+    + (editing ? `<button class="kw add" data-kwadd>＋ add</button>` : "");
+}
 const kwMatch = (k, s) => k === s || (" " + k + " ").includes(" " + s + " ") || (" " + s + " ").includes(" " + k + " ");
 function pantryScore(r) {
-  const req = recipeKeywords(r).filter((k) => !STAPLES.has(k));
+  const req = keyKw(r);
   const sel = [...S.pantry];
   const missing = req.filter((k) => !sel.some((s) => kwMatch(k, s)));
   return { req, missing, have: req.length - missing.length };
 }
 function pantryItems() {
   const count = {};
-  S.recipes.forEach((r) => recipeKeywords(r).forEach((k) => { if (!STAPLES.has(k)) count[k] = (count[k] || 0) + 1; }));
+  S.recipes.forEach((r) => keyKw(r).forEach((k) => { count[k] = (count[k] || 0) + 1; }));
   S.pantry.forEach((k) => { if (!(k in count)) count[k] = 0; });
   return Object.entries(count).sort((a, b) => (S.pantry.has(b[0]) - S.pantry.has(a[0])) || b[1] - a[1] || a[0].localeCompare(b[0]));
 }
 function savePantry() { local.set("pantry", [...S.pantry]); }
 function kwChips(r, max = 6) {
-  const ks = recipeKeywords(r).filter((k) => !STAPLES.has(k));
+  const ks = keyKw(r);
   return ks.slice(0, max).map((k) => `<span class="kw ${S.pantry.has(k) || [...S.pantry].some((s) => kwMatch(k, s)) ? "have" : ""}">${kwEmoji(k)} ${esc(k)}</span>`).join("") + (ks.length > max ? `<span class="kw more">+${ks.length - max}</span>` : "");
 }
 
@@ -926,7 +960,7 @@ function cardHTML(r, badge = "") {
   const img = r.cover_path && S.urls[r.cover_path];
   const serv = S.cardServ[r.id] ?? (r.servings || 1), f = serv / (r.servings || 1);
   const total = (r.prep_min || 0) + (r.cook_min || 0);
-  const emo = [...new Set(recipeKeywords(r).filter((k) => !STAPLES.has(k)).map(kwEmoji))].filter((e) => e !== "🫙").slice(0, 5).join("");
+  const emo = [...new Set(keyKw(r).map(kwEmoji))].filter((e) => e !== "🫙").slice(0, 5).join("");
   return `
   <div class="card ${S.flipped.has(r.id) ? "flipped" : ""}" data-card="${esc(r.id)}" style="--jar-color:${pastelFor(r.id || r.title)}">
     <div class="card-inner">
@@ -1031,7 +1065,7 @@ async function toggleFav(id) {
 /* ============================================================
    RECIPE PAGE
    ============================================================ */
-const R = { id: null, notes: [], media: [], noteColor: "yellow" };
+const R = { id: null, notes: [], media: [], noteColor: "yellow", kwEdit: false };
 function detectMinutes(text) {
   const m = String(text).match(/(\d+(?:[.,]\d+)?)\s*(?:-|–|to)?\s*(?:\d+\s*)?(min|mins|minute|minutes|hr|hrs|hour|hours)\b/i);
   if (!m) return null; const n = parseFloat(m[1].replace(",", ".")); return /h/i.test(m[2]) ? n * 60 : n;
@@ -1082,7 +1116,7 @@ function drawRecipe(r, keepScroll) {
           ${r.cook_min ? `<span class="chip">🔥 cook ${r.cook_min} min</span>` : ""}
           ${(r.tags || []).map((t) => `<span class="chip">#${esc(t)}</span>`).join("")}
         </div>
-        ${recipeKeywords(r).length ? `<div class="kw-row"><span class="kw-label">key ingredients</span>${kwChips(r, 12)}</div>` : ""}
+        <div class="kw-row" id="kw-row"><span class="kw-label">key ingredients</span>${kwEditorHTML(r, R.kwEdit)}<button class="kw-fix" data-act="kw-edit">${R.kwEdit ? "✓ done" : "✏️ fix"}</button></div>
       </div>
       <div class="recipe-cols">
         <div class="r-section">
@@ -1120,6 +1154,17 @@ function drawRecipe(r, keepScroll) {
     if (act === "back") return go("#/book");
     if (act === "edit") return openRecipeWriter(r);
     if (act === "timer") return openQuickTimer(r.title);
+    if (act === "kw-edit") { R.kwEdit = !R.kwEdit; return drawRecipe(r, true); }
+    const kx = t.closest("[data-kwx]"), kr = t.closest("[data-kwr]"), ka = t.closest("[data-kwadd]");
+    if (kx || kr || ka) {
+      let ed = r.kw_edits || {};
+      if (kx) ed = kwEditRemove(ed, r, kx.dataset.kwx);
+      if (kr) { const v = prompt("What should this ingredient be called?", kr.dataset.kwr); if (v == null) return; ed = kwEditRename(ed, r, kr.dataset.kwr, v); }
+      if (ka) { const v = prompt("Add a key ingredient (e.g. strawberry)", ""); if (!v) return; ed = kwEditAdd(ed, v); }
+      r.kw_edits = ed; drawRecipe(r, true);
+      try { Object.assign(r, await S.store.saveRecipe({ ...r })); } catch { toast("Couldn't save 😢"); }
+      return;
+    }
     if (act === "cook") return go(`#/r/${r.id}/cook`);
     if (act === "add-photo") return addPhoto(r);
     if (act === "record") return startRecording(r);
@@ -1583,8 +1628,8 @@ Steps
 3. Cook on a buttered pan until golden 💕`;
 
 function openBookWriter(r, draft, carriedBlob) {
-  const base = r ? JSON.parse(JSON.stringify(r)) : { title: "", emoji: "", description: "", jar_id: (S.filter !== "all" && S.filter !== "fav") ? S.filter : (S.jars[0]?.id || null), tags: [], prep_min: 0, cook_min: 0, servings: 2, ingredients: [], steps: [], cover_path: null, favorite: false };
-  if (draft) Object.assign(base, { jar_id: draft.jar_id, cover_path: draft.cover_path });
+  const base = r ? JSON.parse(JSON.stringify(r)) : { title: "", emoji: "", description: "", jar_id: (S.filter !== "all" && S.filter !== "fav") ? S.filter : (S.jars[0]?.id || null), tags: [], prep_min: 0, cook_min: 0, servings: 2, ingredients: [], steps: [], cover_path: null, favorite: false, kw_edits: {} };
+  if (draft) Object.assign(base, { jar_id: draft.jar_id, cover_path: draft.cover_path, kw_edits: draft.kw_edits || base.kw_edits || {} });
   const draftKey = "bookDraft:" + (r?.id || "new");
   let text = draft ? recipeToText(draft) : r ? recipeToText(r) : local.get(draftKey, "");
   let coverBlob = carriedBlob || null, coverPreview = coverBlob ? URL.createObjectURL(coverBlob) : (base.cover_path ? S.urls[base.cover_path] : null);
@@ -1607,7 +1652,11 @@ function openBookWriter(r, draft, carriedBlob) {
           <button class="bw-photo" data-bw="photo" aria-label="Add a photo">${coverPreview ? `<img src="${esc(coverPreview)}" alt="">` : `<span>📷</span><small>photo</small>`}</button>
           <div class="bw-hint hand muted">write it like on paper ✨</div>
         </div>
-        <textarea class="bw-text font-${font}" id="bw-text" spellcheck="true" autocapitalize="sentences" placeholder="${esc(BOOK_EXAMPLE)}">${esc(text)}</textarea>
+        <div class="bw-textwrap">
+          <textarea class="bw-text font-${font}" id="bw-text" spellcheck="true" autocapitalize="sentences" placeholder="${esc(BOOK_EXAMPLE)}">${esc(text)}</textarea>
+          <div class="bw-pins" aria-hidden="false"><div class="bw-pins-inner" id="bw-pins"></div></div>
+          <div class="bw-mirror" id="bw-mirror" aria-hidden="true"></div>
+        </div>
         <div class="bw-tabs-wrap">
           <div class="bw-panel" id="bw-panel"></div>
           <div class="bw-tabs" role="tablist">
@@ -1653,8 +1702,8 @@ function openBookWriter(r, draft, carriedBlob) {
       total ? `<span class="chip">⏱ ${total} min</span>` : "",
       parsed.tags.length ? `<span class="chip">#${parsed.tags.map(esc).join(" #")}</span>` : ""
     ].join("");
-    const kws = recipeKeywords(parsed).filter((k) => !STAPLES.has(k));
-    $("#bw-kws", el).innerHTML = kws.length ? `<div class="bw-sub">🔎 key ingredients it found</div><div class="kw-row center">${kws.map((k) => `<span class="kw">${kwEmoji(k)} ${esc(k)}</span>`).join("")}</div>` : "";
+    const kwr = { ...parsed, kw_edits: base.kw_edits || {} };
+    $("#bw-kws", el).innerHTML = parsed.ingredients.length || (base.kw_edits?.add || []).length ? `<div class="bw-sub">🔎 key ingredients · tap ✎ to fix, ✕ to remove</div><div class="kw-row center">${kwEditorHTML(kwr, true)}</div>` : "";
     const tms = parsed.steps.map((st, k) => ({ k, m: st.timer_min || detectMinutes(st.text), t: timerName(st) })).filter((x) => x.m);
     $("#bw-timers", el).innerHTML = tms.length ? `<div class="bw-sub">⏱ timers it found</div>${tms.map((x) => `<button class="bw-timer" data-tstart="${x.k}"><b>${fmtNum(x.m)} min</b><span>“${esc(x.t)}” · step ${x.k + 1}</span><i>start ▸</i></button>`).join("")}` : "";
   };
@@ -1691,7 +1740,7 @@ function openBookWriter(r, draft, carriedBlob) {
     const line = clean + (m ? ` (⏱ ${fmtNum(m)} min${nm && nm !== auto ? " · " + nm : ""})` : "");
     ta.value = ta.value.slice(0, start) + line + ta.value.slice(end);
     const c = start + line.length; ta.focus(); ta.setSelectionRange(c, c);
-    preview(); if (!r) local.set(draftKey, ta.value); drawPanel(); playPop();
+    preview(); if (!r) local.set(draftKey, ta.value); drawPanel(); drawPins(); playPop();
     toast(m ? `⏱ ${fmtNum(m)} min timer added to that step` : "Timer removed");
   };
   const drawCounts = () => {
@@ -1783,6 +1832,64 @@ function openBookWriter(r, draft, carriedBlob) {
     }
     const pd = t.closest("[data-pdel]"); if (pd) { const [kind, k] = pd.dataset.pdel.split(":"); pending[kind].splice(+k, 1); drawPanel(); return; }
   });
+  /* ---- timers pinned next to their lines on the page ---- */
+  const STEP_RE = /^\s*(?:step\s*)?\d{1,2}\s*[.)\]:-]\s+/i;
+  const pinsBox = $("#bw-pins", el), mirror = $("#bw-mirror", el);
+  const syncMirror = () => {
+    const cs = getComputedStyle(ta);
+    ["fontFamily", "fontSize", "fontWeight", "lineHeight", "letterSpacing", "paddingTop", "paddingRight", "paddingBottom", "paddingLeft", "borderTopWidth", "borderLeftWidth", "boxSizing"].forEach((k) => (mirror.style[k] = cs[k]));
+    mirror.style.width = ta.clientWidth + "px";
+  };
+  const pinInfo = (line) => {
+    const tag = line.match(/\(\s*⏱\s*([^)]*)\)\s*$/);
+    const body = line.replace(/\s*\(\s*⏱[^)]*\)\s*$/, "").replace(STEP_RE, "");
+    if (tag) {
+      const m = (parseMinutes(tag[1]) ?? parseFloat(tag[1])) || null;
+      const lab = tag[1].replace(/^\s*[\d.,]+\s*(?:minutes|minute|mins|min|hours|hour|hrs|hr|h|m)?\s*/i, "").replace(/^[–—·|:,\-]\s*/, "").trim();
+      return m ? { m, name: lab || shortStep(body) } : null;
+    }
+    if (STEP_RE.test(line)) { const m = detectMinutes(body); if (m) return { m, name: shortStep(body) }; }
+    return null;
+  };
+  let pinRAF = 0;
+  const drawPins = () => {
+    cancelAnimationFrame(pinRAF);
+    pinRAF = requestAnimationFrame(() => {
+      syncMirror();
+      const lines = ta.value.split("\n");
+      mirror.innerHTML = lines.map((l, i) => `<span data-l="${i}"></span>${esc(l)}`).join("\n") + "\n";
+      const caret = ta.value.slice(0, ta.selectionStart ?? 0).split("\n").length - 1;
+      const title = parseBookText(ta.value).title || "Recipe";
+      let html = "";
+      lines.forEach((l, i) => {
+        const info = pinInfo(l); const focused = document.activeElement === ta && i === caret;
+        if (!info && !(focused && STEP_RE.test(l))) return;
+        const top = mirror.querySelector(`[data-l="${i}"]`)?.offsetTop ?? 0;
+        if (info) {
+          const label = `${info.name} · ${title}`, run = timers.find((x) => x.label === label && !x.done);
+          const left = run ? (run.paused != null ? run.paused : Math.max(0, (run.end - Date.now()) / 1000)) : 0;
+          html += `<button class="pin ${run ? "running" : ""}" style="top:${top}px" data-pin="${i}" title="${esc(info.name)}">⏱ ${run ? fmtTime(left) : fmtNum(info.m) + "m"}</button>`;
+        } else html += `<button class="pin ghost" style="top:${top}px" data-pinadd="${i}" title="Add a timer to this step">＋⏱</button>`;
+      });
+      pinsBox.innerHTML = html; pinsBox.style.transform = `translateY(${-ta.scrollTop}px)`;
+    });
+  };
+  ta.addEventListener("scroll", () => (pinsBox.style.transform = `translateY(${-ta.scrollTop}px)`));
+  ["input", "keyup", "click", "focus", "blur"].forEach((ev) => ta.addEventListener(ev, drawPins));
+  window.addEventListener("resize", drawPins);
+  const pinTick = setInterval(() => { if (timers.some((x) => !x.done)) drawPins(); }, 1000);
+  pinsBox.addEventListener("mousedown", (e) => e.preventDefault()); // keep the caret where it is
+  pinsBox.addEventListener("click", (e) => {
+    const lines = ta.value.split("\n");
+    const pa = e.target.closest("[data-pinadd]");
+    if (pa) { const i = +pa.dataset.pinadd; const pos = lines.slice(0, i + 1).join("\n").length; ta.focus(); ta.setSelectionRange(pos, pos); tab = "timer"; drawPanel(); return; }
+    const pn = e.target.closest("[data-pin]"); if (!pn) return;
+    const info = pinInfo(lines[+pn.dataset.pin]); if (!info) return;
+    const label = `${info.name} · ${parseBookText(ta.value).title || "Recipe"}`;
+    if (timers.find((x) => x.label === label && !x.done)) { toast(`⏱ "${info.name}" is already running`); return; }
+    addTimer(label, info.m); drawPins();
+  });
+  drawPins();
   ["keyup", "click", "select"].forEach((ev) => ta.addEventListener(ev, () => { if (tab === "timer") drawPanel(); }));
   ta.addEventListener("input", drawCounts);
   drawPanel();
@@ -1796,7 +1903,7 @@ function openBookWriter(r, draft, carriedBlob) {
   };
   const hasPending = () => pending.notes.length + pending.memos.length + pending.photos.length > 0;
 
-  const close = () => { clearInterval(flipTimer); if (rec) { rec.cancelled = true; rec.mr.stop(); } tabAudio?.pause(); el.remove(); document.body.style.overflow = ""; document.removeEventListener("keydown", onKey); };
+  const close = () => { clearInterval(flipTimer); clearInterval(pinTick); window.removeEventListener("resize", drawPins); if (rec) { rec.cancelled = true; rec.mr.stop(); } tabAudio?.pause(); el.remove(); document.body.style.overflow = ""; document.removeEventListener("keydown", onKey); };
   const onKey = (e) => { if (e.key === "Escape") tryClose(); };
   document.addEventListener("keydown", onKey);
   const tryClose = () => {
@@ -1818,11 +1925,19 @@ function openBookWriter(r, draft, carriedBlob) {
     if (ins === "serves") return insert("Serves 2 · Prep 10 min · Cook 20 min\n");
     if (ins === "time") return insert("Prep 10 min · Cook 20 min\n");
     if (ins === "tag") return insert("#");
+    const kx = t.closest("[data-kwx]"), kr = t.closest("[data-kwr]"), ka = t.closest("[data-kwadd]");
+    if (kx || kr || ka) {
+      const cur = { ...parsed, kw_edits: base.kw_edits || {} }; let ed = cur.kw_edits;
+      if (kx) ed = kwEditRemove(ed, cur, kx.dataset.kwx);
+      if (kr) { const v = prompt("What should this ingredient be called?", kr.dataset.kwr); if (v == null) return; ed = kwEditRename(ed, cur, kr.dataset.kwr, v); }
+      if (ka) { const v = prompt("Add a key ingredient (e.g. strawberry)", ""); if (!v) return; ed = kwEditAdd(ed, v); }
+      base.kw_edits = ed; playPop(); preview(); return;
+    }
     const ts = t.closest("[data-tstart]"); if (ts) { const st = parsed.steps[+ts.dataset.tstart]; return addTimer(`${timerName(st)} · ${parsed.title || "Recipe"}`, st.timer_min || detectMinutes(st.text)); }
     const a = t.closest("[data-bw]")?.dataset.bw; if (!a) return;
     if (a === "close") return tryClose();
     if (a === "timer") return openQuickTimer(parsed.title || "Kitchen timer");
-    if (a === "font") { font = font === "hand" ? "neat" : "hand"; local.set("bwFont", font); ta.classList.toggle("font-hand", font === "hand"); ta.classList.toggle("font-neat", font === "neat"); return; }
+    if (a === "font") { font = font === "hand" ? "neat" : "hand"; local.set("bwFont", font); ta.classList.toggle("font-hand", font === "hand"); ta.classList.toggle("font-neat", font === "neat"); drawPins(); return; }
     if (a === "flip") {
       const sp = $("#bw-spread", el); sp.classList.toggle("show-preview"); playFlutter();
       $("#bw-flipbtn", el).textContent = sp.classList.contains("show-preview") ? "✍️ Back to writing" : "👀 See the card";

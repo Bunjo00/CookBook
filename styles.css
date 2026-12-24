@@ -1102,3 +1102,25 @@ body:has(.bookw) .timer .ring { width: 32px; height: 32px; font-size: .9rem; }
 body:has(.bookw) .timer .t-time { font-size: .9rem; }
 body:has(.bookw) .timer .t-label, body:has(.bookw) .timer [data-tp], body:has(.bookw) .timer [data-tplus] { display: none; }
 body:has(.bookw) .timer .t-btn { width: 24px; height: 24px; font-size: .65rem; }
+
+/* timers pinned beside their lines */
+.bw-textwrap { position: relative; flex: 1; display: flex; min-height: 240px; overflow: hidden; }
+.bw-textwrap .bw-text { flex: 1; padding-right: 74px; }
+.bw-pins { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+.bw-pins-inner { position: absolute; left: 0; right: 0; top: 0; }
+.bw-mirror { position: absolute; top: 0; left: 0; visibility: hidden; white-space: pre-wrap; overflow-wrap: break-word; word-wrap: break-word; pointer-events: none; border: 0 solid transparent; }
+.pin {
+  position: absolute; right: 6px; margin-top: 6px; height: 24px; padding: 0 9px; border-radius: 999px; pointer-events: auto;
+  background: var(--accent-soft); color: var(--accent-deep); font: 900 .74rem/24px var(--font-body); white-space: nowrap;
+  box-shadow: 0 2px 6px rgba(0,0,0,.08); transition: transform .15s;
+}
+.pin:active { transform: scale(.94); }
+.pin.running { background: var(--accent); color: #fff; animation: pinPulse 1.6s ease-in-out infinite; font-variant-numeric: tabular-nums; }
+.pin.ghost { background: transparent; border: 1.5px dashed var(--accent); opacity: .75; }
+@keyframes pinPulse { 50% { box-shadow: 0 0 0 5px color-mix(in srgb, var(--accent) 25%, transparent); } }
+.kw.edit { padding-right: .3em; gap: 2px; }
+.kw.edit button { width: 20px; height: 20px; border-radius: 50%; font-size: .7rem; color: var(--ink-soft); display: inline-grid; place-items: center; }
+.kw.edit button:hover { background: rgba(0,0,0,.07); }
+.kw.add { border: 1.5px dashed var(--accent); background: transparent; color: var(--accent-deep); cursor: pointer; }
+.kw-fix { margin-left: 4px; font-size: .78rem; font-weight: 900; color: var(--accent-deep); padding: .25em .6em; border-radius: 999px; }
+.kw-fix:hover { background: var(--accent-soft); }
