@@ -360,7 +360,7 @@ const DEFAULT_SETTINGS = {
 const S = {
   store: null, settings: { ...DEFAULT_SETTINGS }, jars: [], recipes: [], urls: {},
   filter: "all", q: "", cardServ: {}, viewServ: {}, checked: {}, flipped: new Set(),
-  introPending: true, lastLoad: 0
+  introPending: true, lastLoad: 0, pantry: new Set()
 };
 const COVER_COLORS = ["#d9828d", "#eab3b5", "#b94a58", "#e9a17a", "#f0d27e", "#efe3cf", "#9db59a", "#4f6b55", "#9fbfe0", "#3f4e73", "#b6a3d4", "#8a5f4f"];
 const RIBBON_COLORS = ["#fff4ea", "#f3cf6f", "#f4a7b5", "#e0566b", "#a9cde8", "#b9d8a6", "#c9b3e6", "#ffffff", "#7b4b3a"];
@@ -730,44 +730,142 @@ function greeting() {
   if (h < 21) return `Good evening, ${n} 🍲`;
   return `Cozy night, ${n} 🌙`;
 }
+/* ============================================================
+   INGREDIENT KEYWORDS + PANTRY ("what can I make?")
+   ============================================================ */
+const KW_DROP = new Set(("a an the of and or to for with into plus about some few little bit handful pinch dash splash bunch " +
+  "fresh freshly chopped finely roughly coarsely large small medium big extra ripe soft softened melted unsalted salted ground minced sliced diced cubed " +
+  "grated shredded frozen organic virgin cold warm hot room temperature plain all purpose all-purpose whole raw cooked dried dry canned peeled crushed packed " +
+  "light dark heaping level optional more good quality your favorite favourite homemade store bought store-bought beaten lightly thinly thick thin halved " +
+  "quartered boneless skinless seedless sifted toasted roasted mashed crumbled divided taste needed garnish serving serve as such like other mixed " +
+  "cup cups tbsp tsp tablespoon tablespoons teaspoon teaspoons g kg gram grams ml l liter litre oz ounce ounces lb lbs pound pounds can cans pack packs " +
+  "packet stick sticks clove cloves slice slices piece pieces pcs bag jar bottle sprig sprigs leaves leaf stalk stalks head heads x").split(/\s+/));
+const KW_KEEP_PLURAL = new Set(["molasses", "hummus", "couscous", "asparagus", "swiss", "brussels", "grits", "oats", "greens", "peas", "lentils", "chickpeas", "noodles"]);
+function singular(w) {
+  if (KW_KEEP_PLURAL.has(w) || w.length <= 3) return w;
+  if (/ies$/.test(w)) return w.slice(0, -3) + "y";
+  if (/(tomato|potato|mango|avocado)es$/.test(w)) return w.slice(0, -2);
+  if (/ves$/.test(w)) return w.slice(0, -3) + "f";
+  if (/(ch|sh|x)es$/.test(w)) return w.slice(0, -2);
+  if (/ss$/.test(w)) return w;
+  if (/s$/.test(w)) return w.slice(0, -1);
+  return w;
+}
+function ingKeyword(name) {
+  let s = String(name || "").toLowerCase().replace(/\(.*?\)/g, " ");
+  s = s.split(/[,;]| for | to taste| or /)[0];
+  s = s.replace(/[^a-zà-ÿ\s-]/g, " ");
+  const words = s.split(/[\s-]+/).filter((w) => w && !KW_DROP.has(w) && !/^\d/.test(w));
+  if (!words.length) return "";
+  return words.slice(-2).map(singular).join(" ");
+}
+const STAPLES = new Set(["salt", "pepper", "black pepper", "water", "ice", "oil", "olive oil", "vegetable oil", "sea salt", "kosher salt", "cooking spray", "baking soda", "baking powder"]);
+const KW_EMOJI = {
+  egg: "🥚", flour: "🌾", butter: "🧈", milk: "🥛", sugar: "🍬", "brown sugar": "🍯", honey: "🍯", strawberry: "🍓", chocolate: "🍫", "chocolate chip": "🍫",
+  cheese: "🧀", parmesan: "🧀", mozzarella: "🧀", tomato: "🍅", garlic: "🧄", onion: "🧅", lemon: "🍋", lime: "🍋", rice: "🍚", pasta: "🍝", spaghetti: "🍝",
+  noodles: "🍜", chicken: "🍗", beef: "🥩", steak: "🥩", pork: "🥓", bacon: "🥓", potato: "🥔", carrot: "🥕", apple: "🍎", banana: "🍌", bread: "🍞",
+  cream: "🍦", "heavy cream": "🥛", yogurt: "🥛", matcha: "🍵", tea: "🍵", coffee: "☕", espresso: "☕", cinnamon: "🍂", oil: "🫒", "olive oil": "🫒",
+  chili: "🌶️", pepper: "🫑", "bell pepper": "🫑", fish: "🐟", salmon: "🐟", tuna: "🐟", shrimp: "🦐", mushroom: "🍄", avocado: "🥑", corn: "🌽",
+  broccoli: "🥦", spinach: "🥬", lettuce: "🥬", cucumber: "🥒", orange: "🍊", peach: "🍑", cherry: "🍒", blueberry: "🫐", raspberry: "🍓", grape: "🍇",
+  coconut: "🥥", vanilla: "🌼", nut: "🥜", peanut: "🥜", almond: "🌰", walnut: "🌰", oats: "🌾", salt: "🧂", "baking soda": "🧂", "baking powder": "🧂",
+  yeast: "🍞", ginger: "🫚", basil: "🌿", parsley: "🌿", mint: "🌿", cilantro: "🌿", herb: "🌿", pumpkin: "🎃", mango: "🥭", pineapple: "🍍", watermelon: "🍉",
+  pear: "🍐", kiwi: "🥝", beans: "🫘", bean: "🫘", chickpeas: "🫘", lentils: "🫘", tofu: "🍢", sausage: "🌭", ham: "🍖", turkey: "🦃", wine: "🍷",
+  "condensed milk": "🥫", stock: "🍲", broth: "🍲", sauce: "🥫", ketchup: "🥫", mayo: "🥚", mayonnaise: "🥚", vinegar: "🍶", "soy sauce": "🍶",
+  zucchini: "🥒", eggplant: "🍆", "sweet potato": "🍠", tortilla: "🌮", caramel: "🍮", marshmallow: "🍡", syrup: "🍁", "maple syrup": "🍁", nutella: "🍫", cocoa: "🍫"
+};
+function kwEmoji(k) {
+  if (KW_EMOJI[k]) return KW_EMOJI[k];
+  const parts = k.split(" ");
+  for (let i = parts.length - 1; i >= 0; i--) if (KW_EMOJI[parts[i]]) return KW_EMOJI[parts[i]];
+  return "🫙";
+}
+const PASTELS = ["#f7c5cf", "#f9dfa8", "#cfe3c4", "#c9dcf0", "#e3d3f3", "#ffd8bf", "#f4e6c8", "#d6eee9", "#f3b7a6", "#fbe1e3"];
+function pastelFor(s) { let h = 0; for (const c of String(s)) h = (h * 31 + c.charCodeAt(0)) >>> 0; return PASTELS[h % PASTELS.length]; }
+function recipeKeywords(r) {
+  const out = [];
+  (r.ingredients || []).forEach((i) => String(i.name || "").split(/\s+(?:and|&|\+)\s+|\s*&\s*/i).forEach((part) => { const k = ingKeyword(part); if (k) out.push(k); }));
+  return [...new Set(out)];
+}
+const kwMatch = (k, s) => k === s || (" " + k + " ").includes(" " + s + " ") || (" " + s + " ").includes(" " + k + " ");
+function pantryScore(r) {
+  const req = recipeKeywords(r).filter((k) => !STAPLES.has(k));
+  const sel = [...S.pantry];
+  const missing = req.filter((k) => !sel.some((s) => kwMatch(k, s)));
+  return { req, missing, have: req.length - missing.length };
+}
+function pantryItems() {
+  const count = {};
+  S.recipes.forEach((r) => recipeKeywords(r).forEach((k) => { if (!STAPLES.has(k)) count[k] = (count[k] || 0) + 1; }));
+  S.pantry.forEach((k) => { if (!(k in count)) count[k] = 0; });
+  return Object.entries(count).sort((a, b) => (S.pantry.has(b[0]) - S.pantry.has(a[0])) || b[1] - a[1] || a[0].localeCompare(b[0]));
+}
+function savePantry() { local.set("pantry", [...S.pantry]); }
+function kwChips(r, max = 6) {
+  const ks = recipeKeywords(r).filter((k) => !STAPLES.has(k));
+  return ks.slice(0, max).map((k) => `<span class="kw ${S.pantry.has(k) || [...S.pantry].some((s) => kwMatch(k, s)) ? "have" : ""}">${kwEmoji(k)} ${esc(k)}</span>`).join("") + (ks.length > max ? `<span class="kw more">+${ks.length - max}</span>` : "");
+}
+
+/* ---------- shelf of ingredient jars ---------- */
+function pantryHTML() {
+  const items = pantryItems();
+  const sel = S.pantry.size;
+  return `
+  <div class="pantry-head">
+    <h2 class="section-title" style="margin:14px 4px 0">What's in your kitchen? 🫙</h2>
+    <div class="muted pantry-sub">${items.length ? (sel ? `${sel} picked · <button class="linkish" data-act="clear-pantry">clear</button>` : "tap what you have and see what you can make") : "jars appear here as you add recipes"}</div>
+  </div>
+  ${items.length ? `<div class="shelf-wrap"><div class="shelf" id="shelf">
+    ${items.map(([k, n]) => `
+      <button class="jar ing ${S.pantry.has(k) ? "active" : ""}" data-kw="${esc(k)}" aria-pressed="${S.pantry.has(k)}" aria-label="${esc(k)}">
+        ${jarSVG({ color: pastelFor(k), emoji: kwEmoji(k) })}<span class="jar-label">${esc(k)}</span>
+        ${S.pantry.has(k) ? `<span class="jar-count tick">✓</span>` : n > 1 ? `<span class="jar-count soft">${n}</span>` : ""}
+      </button>`).join("")}
+  </div><div class="plank"></div></div>` : ""}`;
+}
+
+/* ---------- quick kitchen timer ---------- */
+function openQuickTimer(defaultLabel = "Kitchen timer") {
+  const presets = [1, 3, 5, 10, 15, 20, 30, 45, 60];
+  const { el, close } = sheet(`
+    <div class="sheet-head"><h2>Kitchen timer ⏱</h2><button class="icon-btn" data-x aria-label="Close">✕</button></div>
+    <label class="field"><span>What's cooking?</span><input id="qt-label" class="input" value="${esc(defaultLabel)}" maxlength="40"></label>
+    <div class="field"><span>Tap a time</span><div class="qt-grid">${presets.map((m) => `<button class="qt" data-min="${m}">${m < 60 ? m + "<small>min</small>" : "1<small>hour</small>"}</button>`).join("")}</div></div>
+    <div class="field"><span>Or your own</span><div class="row"><input id="qt-min" class="input" type="number" min="1" max="600" inputmode="numeric" placeholder="minutes" style="max-width:140px"><button class="btn" id="qt-go">Start ⏱</button></div></div>
+    <div class="muted" style="font-size:.85rem">Running timers float at the bottom of every page, even while you're writing or cooking.</div>`);
+  const start = (m) => { if (!m || m <= 0) return toast("Pick some minutes 💕"); addTimer($("#qt-label", el).value.trim() || "Timer", m); close(); };
+  el.addEventListener("click", (e) => {
+    if (e.target.closest("[data-x]")) return close();
+    const b = e.target.closest("[data-min]"); if (b) return start(+b.dataset.min);
+    if (e.target.closest("#qt-go")) return start(parseFloat($("#qt-min", el).value));
+  });
+  $("#qt-min", el).addEventListener("keydown", (e) => { if (e.key === "Enter") start(parseFloat(e.target.value)); });
+}
+const TIMER_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="13.5" r="7.5"/><path d="M12 13.5V9.5M9.5 2.5h5M18.5 6.5l1.5-1.5"/></svg>`;
+
 function filteredRecipes() {
   const q = S.q.trim().toLowerCase();
   return S.recipes.filter((r) => {
     if (S.filter === "fav" && !r.favorite) return false;
-    if (S.filter !== "all" && S.filter !== "fav" && r.jar_id !== S.filter) return false;
     if (!q) return true;
-    const hay = [r.title, r.description, ...(r.tags || []), ...(r.ingredients || []).map((i) => i.name)].join(" ").toLowerCase();
+    const hay = [r.title, r.description, ...(r.tags || []), ...(r.ingredients || []).map((i) => i.name), ...recipeKeywords(r)].join(" ").toLowerCase();
     return hay.includes(q);
   });
 }
-function jarsHTML() {
-  const count = (id) => S.recipes.filter((r) => r.jar_id === id).length;
-  const one = (key, name, svg, n, editable) => `
-    <button class="jar ${S.filter === key ? "active" : ""}" data-jar="${esc(key)}" aria-label="${esc(name)}">
-      ${svg}<span class="jar-label">${esc(name)}</span>${n ? `<span class="jar-count">${n}</span>` : ""}
-      ${editable ? `<span class="jar-edit" data-editjar="${esc(key)}" title="Edit jar">✏️</span>` : ""}
-    </button>`;
-  return `
-  <div class="shelf-wrap"><div class="shelf" id="shelf">
-    ${one("all", "All recipes", jarSVG({ color: "#f3e3d3", special: "all" }), S.recipes.length)}
-    ${one("fav", "Favorites", jarSVG({ color: "#ffd0da", emoji: "💗" }), S.recipes.filter((r) => r.favorite).length)}
-    ${S.jars.map((j) => one(j.id, j.name, jarSVG({ color: j.color || "#f7c5cf", img: j.image_path && S.urls[j.image_path], emoji: j.image_path ? "" : j.emoji }), count(j.id), true)).join("")}
-    <button class="jar" data-act="new-jar" aria-label="Add a jar">${jarSVG({ color: "#ffffff", emoji: "➕" })}<span class="jar-label">New jar</span></button>
-  </div><div class="plank"></div></div>`;
-}
-function cardHTML(r) {
-  const jar = jarById(r.jar_id), img = r.cover_path && S.urls[r.cover_path];
+function cardHTML(r, badge = "") {
+  const img = r.cover_path && S.urls[r.cover_path];
   const serv = S.cardServ[r.id] ?? (r.servings || 1), f = serv / (r.servings || 1);
   const total = (r.prep_min || 0) + (r.cook_min || 0);
+  const emo = [...new Set(recipeKeywords(r).filter((k) => !STAPLES.has(k)).map(kwEmoji))].filter((e) => e !== "🫙").slice(0, 5).join("");
   return `
-  <div class="card ${S.flipped.has(r.id) ? "flipped" : ""}" data-card="${esc(r.id)}" style="--jar-color:${esc(jar?.color || "var(--accent-soft)")}">
+  <div class="card ${S.flipped.has(r.id) ? "flipped" : ""}" data-card="${esc(r.id)}" style="--jar-color:${pastelFor(r.id || r.title)}">
     <div class="card-inner">
       <div class="card-face card-front" data-flip>
         <div class="card-photo">${img ? `<img src="${esc(img)}" alt="" loading="lazy">` : `<span class="emoji">${esc(r.emoji || "🍳")}</span>`}
+          ${badge}
           <button class="card-heart" data-fav="${esc(r.id)}" aria-label="Favorite">${r.favorite ? "💗" : "🤍"}</button></div>
         <div class="card-body">
           <h3 class="card-title">${esc(r.title)}</h3>
-          <div class="card-meta">${total ? `<span class="chip">⏱ ${total} min</span>` : ""}${jar ? `<span class="chip">${esc(jar.emoji)} ${esc(jar.name)}</span>` : ""}</div>
+          <div class="card-meta">${total ? `<span class="chip">⏱ ${total} min</span>` : ""}${emo ? `<span class="chip emo">${emo}</span>` : ""}</div>
         </div>
         <span class="flip-hint">tap to flip ↻</span>
       </div>
@@ -782,14 +880,37 @@ function cardHTML(r) {
     </div>
   </div>`;
 }
+function badgeFor(r) {
+  if (!S.pantry.size) return "";
+  const sc = pantryScore(r);
+  if (!sc.missing.length) return `<span class="card-badge ready">✅ you have it all</span>`;
+  return `<span class="card-badge miss">need: ${esc(sc.missing.slice(0, 2).join(", "))}${sc.missing.length > 2 ? ` +${sc.missing.length - 2}` : ""}</span>`;
+}
 function renderCards() {
-  const list = filteredRecipes(); const box = $("#cards"); if (!box) return;
-  const label = S.filter === "all" ? "All recipes" : S.filter === "fav" ? "Favorites 💗" : (jarById(S.filter)?.emoji + " " + jarById(S.filter)?.name);
-  $("#list-title").innerHTML = `${esc(label)} <span class="count">${list.length}</span>`;
-  box.innerHTML = list.length ? list.map(cardHTML).join("") : `
-    <div class="empty" style="grid-column:1/-1"><div class="big">${S.q ? "🔍" : "🥄"}</div>
-      <span class="hand">${S.q ? "nothing found… yet!" : S.filter === "fav" ? "tap 🤍 on a recipe to keep it here" : "this page is waiting for a recipe"}</span>
-      ${S.q ? "" : `<button class="btn" data-act="new-recipe" style="margin-top:10px">Add a recipe ✍️</button>`}</div>`;
+  const list = filteredRecipes(); const box = $("#list"); if (!box) return;
+  const empty = (big, msg, btn) => `<div class="empty"><div class="big">${big}</div><span class="hand">${msg}</span>${btn ? `<button class="btn" data-act="new-recipe" style="margin-top:10px">Add a recipe ✍️</button>` : ""}</div>`;
+  const favBtn = `<button class="chip-toggle ${S.filter === "fav" ? "on" : ""}" data-act="fav-toggle">💗 Favorites</button>`;
+  if (S.pantry.size) {
+    const scored = list.map((r) => ({ r, sc: pantryScore(r) }));
+    const ready = scored.filter((x) => !x.sc.missing.length);
+    const almost = scored.filter((x) => x.sc.missing.length && x.sc.missing.length <= 2 && x.sc.have > 0).sort((a, b) => a.sc.missing.length - b.sc.missing.length);
+    const rest = list.length - ready.length - almost.length;
+    box.innerHTML = `
+      <div class="list-head"><h2 class="section-title">Ready to cook ✅ <span class="count">${ready.length}</span></h2>${favBtn}</div>
+      ${ready.length ? `<div class="cards">${ready.map((x) => cardHTML(x.r, badgeFor(x.r))).join("")}</div>` : empty("🫙", "nothing fully ready yet, pick a few more ingredients")}
+      ${almost.length ? `<h2 class="section-title">Almost! missing 1–2 things 🛒 <span class="count">${almost.length}</span></h2><div class="cards">${almost.map((x) => cardHTML(x.r, badgeFor(x.r))).join("")}</div>` : ""}
+      ${rest > 0 ? `<div class="muted rest-note">${rest} more recipe${rest === 1 ? "" : "s"} need${rest === 1 ? "s" : ""} other things · <button class="linkish" data-act="clear-pantry">show everything</button></div>` : ""}`;
+    return;
+  }
+  const label = S.filter === "fav" ? "Favorites 💗" : "All recipes";
+  box.innerHTML = `
+    <div class="list-head"><h2 class="section-title">${label} <span class="count">${list.length}</span></h2>${favBtn}</div>
+    ${list.length ? `<div class="cards">${list.map((r) => cardHTML(r)).join("")}</div>`
+      : S.q ? empty("🔍", "nothing found… yet!") : S.filter === "fav" ? empty("💗", "tap 🤍 on a recipe to keep it here") : empty("🥄", "this page is waiting for a recipe", true)}`;
+}
+function renderShelf() {
+  const shelf = $("#shelf"), sl = shelf?.scrollLeft || 0; const w = $("#pantry"); if (!w) return;
+  w.innerHTML = pantryHTML(); const ns = $("#shelf"); if (ns) ns.scrollLeft = sl;
 }
 function renderBook() {
   const s = S.settings;
@@ -797,14 +918,14 @@ function renderBook() {
   <section id="book-view">
     <div class="topbar">
       <button class="book-chip" data-act="cover" aria-label="Back to cover"><span class="mini-cover" style="--cover:${esc(s.coverColor)}">${esc(s.emblem)}</span><b>${esc(s.title)}</b></button>
-      <label class="search">${ICON.search}<input id="q" type="search" placeholder="Search recipes…" value="${esc(S.q)}"></label>
+      <label class="search">${ICON.search}<input id="q" type="search" placeholder="Search recipes or ingredients…" value="${esc(S.q)}"></label>
+      <button class="icon-btn" data-act="timer" aria-label="Kitchen timer">${TIMER_ICON}</button>
       <button class="icon-btn" data-act="settings" aria-label="Settings">${ICON.gear}</button>
     </div>
     <div class="page">
       <div class="greeting">${esc(greeting())}</div>
-      ${jarsHTML()}
-      <h2 class="section-title" id="list-title"></h2>
-      <div class="cards" id="cards"></div>
+      <div id="pantry">${pantryHTML()}</div>
+      <div id="list"></div>
     </div>
     <button class="fab" data-act="new-recipe" aria-label="Add recipe">+</button>
   </section>`);
@@ -815,14 +936,15 @@ function renderBook() {
     const act = t.closest("[data-act]")?.dataset.act;
     if (act === "cover") return go("#/");
     if (act === "settings") return openSettings();
+    if (act === "timer") return openQuickTimer();
     if (act === "new-recipe") return openRecipeWriter(null);
-    if (act === "new-jar") return openJarEditor(null);
-    const ej = t.closest("[data-editjar]"); if (ej) { e.stopPropagation(); return openJarEditor(jarById(ej.dataset.editjar)); }
-    const jar = t.closest("[data-jar]");
-    if (jar) { S.filter = S.filter === jar.dataset.jar && jar.dataset.jar !== "all" ? "all" : jar.dataset.jar; $$(".jar").forEach((j) => j.classList.toggle("active", j.dataset.jar === S.filter)); playPop(); return renderCards(); }
+    if (act === "fav-toggle") { S.filter = S.filter === "fav" ? "all" : "fav"; playPop(); return renderCards(); }
+    if (act === "clear-pantry") { S.pantry.clear(); savePantry(); renderShelf(); return renderCards(); }
+    const kw = t.closest("[data-kw]");
+    if (kw) { const k = kw.dataset.kw; S.pantry.has(k) ? S.pantry.delete(k) : S.pantry.add(k); savePantry(); playPop(); renderShelf(); return renderCards(); }
     const fav = t.closest("[data-fav]"); if (fav) return toggleFav(fav.dataset.fav);
     const cs = t.closest("[data-cserv]");
-    if (cs) { const r = recipeById(cs.dataset.id); S.cardServ[r.id] = clamp((S.cardServ[r.id] ?? r.servings ?? 1) + +cs.dataset.cserv, 1, 99); const card = t.closest(".card"); card.outerHTML = cardHTML(r); return; }
+    if (cs) { const r = recipeById(cs.dataset.id); S.cardServ[r.id] = clamp((S.cardServ[r.id] ?? r.servings ?? 1) + +cs.dataset.cserv, 1, 99); const card = t.closest(".card"); card.outerHTML = cardHTML(r, badgeFor(r)); return; }
     const op = t.closest("[data-open]"); if (op) return go("#/r/" + op.dataset.open);
     const flip = t.closest("[data-flip]");
     if (flip && !t.closest("ul")) { const card = flip.closest(".card"); const id = card.dataset.card; card.classList.toggle("flipped"); card.classList.contains("flipped") ? S.flipped.add(id) : S.flipped.delete(id); }
@@ -831,9 +953,8 @@ function renderBook() {
 async function toggleFav(id) {
   const r = recipeById(id); r.favorite = !r.favorite; playPop();
   $$(`[data-fav="${CSS.escape(id)}"]`).forEach((b) => (b.textContent = r.favorite ? "💗" : "🤍"));
-  if (currentView === "book") renderCards();
+  if (currentView === "book" && S.filter === "fav") renderCards();
   try { await S.store.setFavorite(id, r.favorite); } catch (e) { r.favorite = !r.favorite; toast("Couldn't save 😢"); }
-  if (currentView === "book") { const shelf = $("#shelf"); const sl = shelf?.scrollLeft; const w = $(".shelf-wrap"); if (w) { w.outerHTML = jarsHTML(); const ns = $("#shelf"); if (ns) ns.scrollLeft = sl; } }
 }
 
 /* ============================================================
@@ -866,22 +987,23 @@ function drawRecipe(r, keepScroll) {
     <div class="topbar">
       <button class="icon-btn" data-act="back" aria-label="Back">${ICON.back}</button>
       <div class="grow"></div>
+      <button class="icon-btn" data-act="timer" aria-label="Kitchen timer">${TIMER_ICON}</button>
       <button class="btn small" data-act="cook">👩‍🍳 Cook mode</button>
       <button class="icon-btn" data-act="edit" aria-label="Edit">${ICON.pencil}</button>
     </div>
-    <div class="page"><article class="paper" style="--jar-color:${esc(jar?.color || "var(--accent-soft)")}">
+    <div class="page"><article class="paper" style="--jar-color:${pastelFor(r.id)}">
       <div class="recipe-hero">${img ? `<img src="${esc(img)}" alt="">` : `<span>${esc(r.emoji || "🍳")}</span>`}
         <div class="hero-actions"><button class="icon-btn" data-fav="${esc(r.id)}" aria-label="Favorite">${r.favorite ? "💗" : "🤍"}</button></div></div>
       <div class="recipe-head">
         <h1>${esc(r.title)}</h1>
         ${r.description ? `<p class="desc">${esc(r.description)}</p>` : ""}
         <div class="row wrap">
-          ${jar ? `<span class="chip">${esc(jar.emoji)} ${esc(jar.name)}</span>` : ""}
           ${byLine(r.created_by) ? `<span class="chip">✍️ added by ${esc(byLine(r.created_by).replace(/^— /, ""))}</span>` : ""}
           ${r.prep_min ? `<span class="chip">🥣 prep ${r.prep_min} min</span>` : ""}
           ${r.cook_min ? `<span class="chip">🔥 cook ${r.cook_min} min</span>` : ""}
           ${(r.tags || []).map((t) => `<span class="chip">#${esc(t)}</span>`).join("")}
         </div>
+        ${recipeKeywords(r).length ? `<div class="kw-row"><span class="kw-label">key ingredients</span>${kwChips(r, 12)}</div>` : ""}
       </div>
       <div class="recipe-cols">
         <div class="r-section">
@@ -918,6 +1040,7 @@ function drawRecipe(r, keepScroll) {
     const t = e.target, act = t.closest("[data-act]")?.dataset.act;
     if (act === "back") return go("#/book");
     if (act === "edit") return openRecipeWriter(r);
+    if (act === "timer") return openQuickTimer(r.title);
     if (act === "cook") return go(`#/r/${r.id}/cook`);
     if (act === "add-photo") return addPhoto(r);
     if (act === "record") return startRecording(r);
@@ -1387,6 +1510,7 @@ function openBookWriter(r, draft, carriedBlob) {
     <div class="bw-top">
       <button class="icon-btn" data-bw="close" aria-label="Close">✕</button>
       <div class="bw-title">${r ? "Editing" : "Writing"} in the book ✍️</div>
+      <button class="icon-btn" data-bw="timer" aria-label="Kitchen timer">${TIMER_ICON}</button>
       <button class="btn soft small bw-form" data-bw="form" title="Use the form instead">📋 Form</button>
       <button class="btn small" data-bw="save">${r ? "Save" : "Add to book"} 📖</button>
     </div>
@@ -1394,7 +1518,7 @@ function openBookWriter(r, draft, carriedBlob) {
       <section class="bpage bpage-write">
         <div class="bw-headrow">
           <button class="bw-photo" data-bw="photo" aria-label="Add a photo">${coverPreview ? `<img src="${esc(coverPreview)}" alt="">` : `<span>📷</span><small>photo</small>`}</button>
-          <div class="bw-jars" id="bw-jars"></div>
+          <div class="bw-hint hand muted">write it like on paper ✨</div>
         </div>
         <textarea class="bw-text font-${font}" id="bw-text" spellcheck="true" autocapitalize="sentences" placeholder="${esc(BOOK_EXAMPLE)}">${esc(text)}</textarea>
         <div class="bw-helpers">
@@ -1406,16 +1530,16 @@ function openBookWriter(r, draft, carriedBlob) {
         <div class="hand bw-arrow">it becomes this card →</div>
         <div class="bw-card" id="bw-card"></div>
         <div class="bw-found" id="bw-found"></div>
-        <div class="bw-tip muted">Tip: first line is the name. Lines with amounts become ingredients, numbered lines become steps. Write "Serves 4 · Prep 10 min" for times.</div>
+        <div id="bw-kws"></div>
+        <div id="bw-timers" class="bw-timers"></div>
+        <div class="bw-tip muted">Tip: first line is the name. Lines with amounts become ingredients, numbered lines become steps, and any step with minutes gets a timer. Write "Serves 4 · Prep 10 min" for times.</div>
       </section>
     </div>
     <div class="bw-bottom"><button class="btn soft" data-bw="flip" id="bw-flipbtn">👀 See the card</button></div>`;
 
   const ta = $("#bw-text", el);
   let parsed = parseBookText(text), flipTimer, autoFlip = true;
-  const drawJars = () => {
-    $("#bw-jars", el).innerHTML = [{ id: null, name: "No jar", emoji: "∅" }, ...S.jars].map((j) => `<button class="bw-jar ${base.jar_id === j.id ? "sel" : ""}" data-jar="${esc(j.id || "")}" style="--jc:${esc(j.color || "var(--chip)")}">${esc(j.emoji)} ${esc(j.name)}</button>`).join("");
-  };
+  const drawJars = () => {};
   const preview = () => {
     parsed = parseBookText(ta.value);
     const temp = { ...base, ...parsed, id: "preview", title: parsed.title || "Your recipe name", emoji: parsed.emoji || base.emoji || "🍳", servings: parsed.servings || base.servings || 2, cover_path: null };
@@ -1433,9 +1557,12 @@ function openBookWriter(r, draft, carriedBlob) {
       `<span class="chip ${parsed.steps.length ? "" : "warn"}">👣 ${parsed.steps.length} step${parsed.steps.length === 1 ? "" : "s"}</span>`,
       parsed.servings ? `<span class="chip">🍽 serves ${parsed.servings}</span>` : "",
       total ? `<span class="chip">⏱ ${total} min</span>` : "",
-      parsed.tags.length ? `<span class="chip">#${parsed.tags.map(esc).join(" #")}</span>` : "",
-      jar ? `<span class="chip">${esc(jar.emoji)} ${esc(jar.name)}</span>` : ""
+      parsed.tags.length ? `<span class="chip">#${parsed.tags.map(esc).join(" #")}</span>` : ""
     ].join("");
+    const kws = recipeKeywords(parsed).filter((k) => !STAPLES.has(k));
+    $("#bw-kws", el).innerHTML = kws.length ? `<div class="bw-sub">🔎 key ingredients it found</div><div class="kw-row center">${kws.map((k) => `<span class="kw">${kwEmoji(k)} ${esc(k)}</span>`).join("")}</div>` : "";
+    const tms = parsed.steps.map((st, k) => ({ k, m: st.timer_min || detectMinutes(st.text), t: st.text })).filter((x) => x.m);
+    $("#bw-timers", el).innerHTML = tms.length ? `<div class="bw-sub">⏱ timers it found</div>${tms.map((x) => `<button class="bw-timer" data-tstart="${x.k}"><b>${fmtNum(x.m)} min</b><span>step ${x.k + 1} · ${esc(x.t.slice(0, 38))}${x.t.length > 38 ? "…" : ""}</span><i>start ▸</i></button>`).join("")}` : "";
   };
   drawJars(); preview();
   // gently flip the preview card back and forth so both sides are visible
@@ -1473,9 +1600,10 @@ function openBookWriter(r, draft, carriedBlob) {
     if (ins === "serves") return insert("Serves 2 · Prep 10 min · Cook 20 min\n");
     if (ins === "time") return insert("Prep 10 min · Cook 20 min\n");
     if (ins === "tag") return insert("#");
-    const jb = t.closest("[data-jar]"); if (jb) { base.jar_id = jb.dataset.jar || null; drawJars(); preview(); playPop(); return; }
+    const ts = t.closest("[data-tstart]"); if (ts) { const st = parsed.steps[+ts.dataset.tstart]; return addTimer(`${parsed.title || "Recipe"} · step ${+ts.dataset.tstart + 1}`, st.timer_min || detectMinutes(st.text)); }
     const a = t.closest("[data-bw]")?.dataset.bw; if (!a) return;
     if (a === "close") return tryClose();
+    if (a === "timer") return openQuickTimer(parsed.title || "Kitchen timer");
     if (a === "font") { font = font === "hand" ? "neat" : "hand"; local.set("bwFont", font); ta.classList.toggle("font-hand", font === "hand"); ta.classList.toggle("font-neat", font === "neat"); return; }
     if (a === "flip") {
       const sp = $("#bw-spread", el); sp.classList.toggle("show-preview"); playFlutter();
@@ -1527,7 +1655,7 @@ function openEditor(r, draft, carriedBlob) {
         <div class="grow">
           <label class="field"><span>Name</span><input id="ed-title" value="${esc(d.title)}" placeholder="Strawberry pancakes"></label>
           <div class="row"><label class="field" style="width:80px"><span>Emoji</span><input id="ed-emoji" value="${esc(d.emoji)}" maxlength="4" style="text-align:center;font-size:1.3rem"></label>
-          <label class="field grow"><span>Jar</span><select id="ed-jar"><option value="">— no jar —</option>${S.jars.map((j) => `<option value="${esc(j.id)}" ${j.id === d.jar_id ? "selected" : ""}>${esc(j.emoji)} ${esc(j.name)}</option>`).join("")}</select></label></div>
+          </div>
         </div>
       </div>
       ${coverPreview ? `<div style="margin:-6px 0 12px"><button class="btn ghost small" id="ed-cover-rm">Remove cover photo</button></div>` : ""}
@@ -1552,7 +1680,7 @@ function openEditor(r, draft, carriedBlob) {
   const sync = () => {
     const v = (id) => $("#" + id, el)?.value;
     if (!$("#ed-title", el)) return;
-    d.title = v("ed-title"); d.emoji = v("ed-emoji") || "🍳"; d.jar_id = v("ed-jar") || null; d.description = v("ed-desc");
+    d.title = v("ed-title"); d.emoji = v("ed-emoji") || "🍳"; d.description = v("ed-desc");
     d.prep_min = parseInt(v("ed-prep")) || 0; d.cook_min = parseInt(v("ed-cook")) || 0; d.servings = parseInt(v("ed-serv")) || 1;
     d.tags = v("ed-tags").split(",").map((t) => t.trim().replace(/^#/, "")).filter(Boolean);
     $$("[data-i]", el).forEach((i) => (d.ingredients[+i.dataset.i][i.dataset.f] = i.value));
@@ -1685,11 +1813,6 @@ function openSettings(focus) {
       <div class="settings-row"><span>Timer pop-up alerts</span><button class="btn soft small" id="s-notif">${"Notification" in window && Notification.permission === "granted" ? "On ✓" : "Turn on"}</button></div>
     </div>
 
-    <div class="settings-group"><h3>🫙 Jars</h3>
-      ${S.jars.map((j) => `<div class="settings-row"><span>${esc(j.emoji)} ${esc(j.name)}</span><button class="btn soft small" data-ej="${esc(j.id)}">Edit</button></div>`).join("")}
-      <button class="btn soft small" id="s-newjar" style="margin-top:6px">＋ New jar</button>
-    </div>
-
     <div class="settings-group"><h3>👤 Account</h3>
       ${S.store.kind === "supabase" ? `
         <div class="invite-box">
@@ -1803,6 +1926,7 @@ function injectPaperShapes() {
   document.head.appendChild(st);
 }
 async function boot() {
+  S.pantry = new Set(local.get("pantry", []));
   window.__bootTimer = setTimeout(() => {
     if (!document.getElementById("loading")) return;
     hideLoading();

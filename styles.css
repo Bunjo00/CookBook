@@ -962,3 +962,52 @@ body.on-book #timers { bottom: calc(96px + var(--safe-bottom)); }
   .bw-spread { height: calc(100dvh - 90px); }
 }
 @media (max-width: 420px) { .bw-title { font-size: 1rem; } }
+
+/* ============================================================
+   PANTRY + KEYWORDS + KITCHEN TIMER
+   ============================================================ */
+#timers { z-index: 74; }
+.bookw ~ #timers, body:has(.bookw) #timers { bottom: calc(76px + var(--safe-bottom)); }
+@media (min-width: 900px) { body:has(.bookw) #timers { bottom: 18px; } }
+.pantry-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.pantry-sub { font-size: .88rem; margin: 4px 4px 0; }
+.linkish { color: var(--accent-deep); font-weight: 800; text-decoration: underline; }
+.jar.ing .jar-label { text-transform: lowercase; }
+.jar.ing.active svg { filter: drop-shadow(0 0 0 3px var(--accent)) drop-shadow(0 6px 8px rgba(0,0,0,.18)); }
+.jar.ing.active .jar-label { background: var(--accent); color: #fff; }
+.jar-count.tick { background: #6cbf84; }
+.jar-count.soft { background: var(--chip); color: var(--ink-soft); }
+.list-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.list-head .section-title { margin-bottom: 10px; }
+.chip-toggle { padding: .45em .9em; border-radius: 999px; background: var(--paper); box-shadow: var(--shadow-sm); font-weight: 800; font-size: .85rem; color: var(--ink-soft); }
+.chip-toggle.on { background: var(--accent); color: #fff; }
+#list .cards + .section-title { margin-top: 26px; }
+.rest-note { text-align: center; margin: 22px 0 6px; font-size: .9rem; }
+.card-badge {
+  position: absolute; left: 10px; top: 10px; z-index: 2; padding: .3em .65em; border-radius: 999px;
+  font-size: .72rem; font-weight: 900; box-shadow: var(--shadow-sm); max-width: calc(100% - 60px);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.card-badge.ready { background: #dff3e5; color: #2f7a48; }
+.card-badge.miss { background: #fff3d6; color: #9a6a12; }
+.chip.emo { letter-spacing: .08em; background: transparent; padding-left: 2px; }
+.kw-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 12px; }
+.kw-row.center { justify-content: center; }
+.kw-label { font-size: .72rem; font-weight: 900; text-transform: uppercase; letter-spacing: .06em; color: var(--ink-soft); margin-right: 2px; }
+.kw { display: inline-flex; align-items: center; gap: 4px; padding: .22em .65em; border-radius: 999px; background: var(--chip); font-size: .8rem; font-weight: 800; color: var(--ink-soft); }
+.kw.have { background: #dff3e5; color: #2f7a48; }
+.kw.more { background: transparent; }
+.qt-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(78px, 1fr)); gap: 10px; }
+.qt { padding: 14px 6px 10px; border-radius: 18px; background: var(--paper); box-shadow: var(--shadow-sm); font-weight: 900; font-size: 1.5rem; color: var(--accent-deep); display: grid; justify-items: center; line-height: 1; transition: transform .12s; }
+.qt small { font-size: .7rem; color: var(--ink-soft); margin-top: 4px; font-weight: 800; }
+.qt:active { transform: scale(.94); }
+.bw-hint { font-size: 1.3rem; }
+.bw-sub { font-size: .75rem; font-weight: 900; text-transform: uppercase; letter-spacing: .06em; color: var(--ink-soft); margin-top: 4px; }
+.bw-timers { display: grid; gap: 8px; width: min(340px, 100%); }
+.bw-timer { display: grid; grid-template-columns: auto 1fr auto; gap: 2px 10px; align-items: center; text-align: left; padding: 10px 12px; border-radius: 16px; background: var(--paper); box-shadow: var(--shadow-sm); }
+.bw-timer b { color: var(--accent-deep); font-size: 1rem; white-space: nowrap; }
+.bw-timer span { font-size: .78rem; color: var(--ink-soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bw-timer i { font-style: normal; font-weight: 900; font-size: .8rem; color: #fff; background: var(--accent); padding: .3em .7em; border-radius: 999px; }
+.bpage-preview { justify-content: flex-start; padding-top: 22px; }
+@media (min-width: 900px) { .bpage-preview { justify-content: center; } }
+@media (max-width: 520px) { .topbar { gap: 8px; } .topbar .icon-btn { width: 38px; height: 38px; } .book-chip b { display: none; } .book-chip { padding-right: 5px; } }
