@@ -202,3 +202,18 @@ create policy cb_profiles_insert on public.cb_profiles for insert to authenticat
   with check (user_id = (select auth.uid()) and (select public.cb_is_member()));
 create policy cb_profiles_update on public.cb_profiles for update to authenticated
   using (user_id = (select auth.uid())) with check (user_id = (select auth.uid()));
+
+-- First person in becomes the owner without typing the code (only while the book is empty,
+-- and only for accounts that existed before the cookbook was set up).
+create or replace function public.cb_claim()
+returns boolean language plpgsql security definer set search_path = public
+as $$
+begin
+  if auth.uid() is null then return false; end if;
+  if exists (select 1 from public.cb_members) then return false; end if;
+  if not exists (select 1 from auth.users where id = auth.uid() and created_at < timestamptz '2026-12-24 21:00:00+00') then return false; end if;
+  insert into public.cb_members(user_id) values (auth.uid()) on conflict do nothing;
+  return true;
+end; $$;
+revoke all on function public.cb_claim() from public, anon;
+grant execute on function public.cb_claim() to authenticated;

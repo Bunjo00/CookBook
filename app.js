@@ -16,6 +16,7 @@ const local = {
   get(k, d) { try { const v = localStorage.getItem("cb_" + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
   set(k, v) { try { localStorage.setItem("cb_" + k, JSON.stringify(v)); } catch {} }
 };
+function hideLoading() { const ld = document.getElementById("loading"); if (ld && !ld.dataset.hiding) { ld.dataset.hiding = "1"; ld.style.opacity = 0; ld.style.pointerEvents = "none"; setTimeout(() => ld.remove(), 500); } clearTimeout(window.__bootTimer); }
 let toastTimer;
 function toast(msg, ms = 2400) {
   const t = $("#toast"); t.textContent = msg; t.classList.add("show");
@@ -291,6 +292,7 @@ class SupaStore {
   async resend(email) { this.ok(await this.sb.auth.resend({ type: "signup", email, options: { emailRedirectTo: this.siteUrl() } })); }
   async magic(email) { this.ok(await this.sb.auth.signInWithOtp({ email, options: { emailRedirectTo: this.siteUrl(), shouldCreateUser: false } })); }
   async setPassword(pw) { this.ok(await this.sb.auth.updateUser({ password: pw })); }
+  async claim() { return this.ok(await this.sb.rpc("cb_claim")); }
   async getCode() { return this.ok(await this.sb.rpc("cb_get_code")); }
   async setCode(code) { return this.ok(await this.sb.rpc("cb_set_code", { new_code: code })); }
   async signOut() { await this.sb.auth.signOut(); }
@@ -487,6 +489,7 @@ function route() {
   return renderCover();
 }
 function setView(name, html) {
+  hideLoading();
   const a = app(); a.innerHTML = html; a.onclick = null; a.oninput = null; a.onchange = null;
   if (currentView !== name) { a.firstElementChild?.classList.add("view-enter"); }
   currentView = name; document.body.className = "on-" + name; window.scrollTo(0, 0);
@@ -506,6 +509,7 @@ function friendlyAuthError(err) {
 }
 function renderAuth(msg = "", opts = {}) {
   currentView = "auth";
+  hideLoading();
   const invited = !!inviteCode();
   app().innerHTML = `
   <div class="auth-wrap"><div class="auth-card view-enter">
@@ -550,6 +554,7 @@ function renderAuth(msg = "", opts = {}) {
 }
 function renderConfirm(email) {
   currentView = "auth";
+  hideLoading();
   app().innerHTML = `
   <div class="auth-wrap"><div class="auth-card view-enter">
     <div class="big-emoji">📬</div>
@@ -564,6 +569,7 @@ function renderConfirm(email) {
 }
 function renderJoin(msg = "") {
   currentView = "join";
+  hideLoading();
   app().innerHTML = `
   <div class="auth-wrap"><div class="auth-card view-enter">
     <div class="big-emoji">🗝️</div>
@@ -585,7 +591,7 @@ function renderJoin(msg = "") {
 }
 function renderName() {
   currentView = "auth";
-  const ld = $("#loading"); if (ld) ld.remove();
+  hideLoading();
   const EM = ["💕", "🍓", "🧁", "🌸", "🐰", "🧸", "⭐", "🍵", "🔥", "🍕", "👨‍🍳", "👩‍🍳"];
   let emoji = "💕";
   app().innerHTML = `
@@ -614,6 +620,7 @@ async function afterLogin() {
     if (S.store.kind === "supabase" && !(await S.store.isMember())) {
       const inv = inviteCode();
       if (inv && (await S.store.join(inv))) { local.set("invite", ""); toast("Welcome to the cookbook 💕"); }
+      else if (!inv && (await S.store.claim().catch(() => false))) { toast("It's your cookbook now 📖💕"); }
       else return renderJoin(inv ? "That invite link has expired, ask for a new one 💌" : "");
     }
     local.set("invite", "");
@@ -1538,7 +1545,7 @@ function openSettings(focus) {
    BOOT
    ============================================================ */
 function startApp() {
-  const ld = $("#loading"); if (ld) { ld.style.opacity = 0; setTimeout(() => ld.remove(), 500); }
+  hideLoading();
   drawTimers();
   const h = location.hash;
   if (!h || h === "#/" || h === "#") {
@@ -1557,6 +1564,11 @@ function injectPaperShapes() {
   document.head.appendChild(st);
 }
 async function boot() {
+  window.__bootTimer = setTimeout(() => {
+    if (!document.getElementById("loading")) return;
+    hideLoading();
+    app().innerHTML = `<div class="auth-wrap"><div class="auth-card"><div class="big-emoji">🐢</div><h1>Taking a while…</h1><p class="muted">The cookbook couldn't connect. Check your internet and try again.</p><button class="btn" onclick="location.reload()">Try again</button></div></div>`;
+  }, 15000);
   injectPaperShapes();
   applyTheme(true);
   const inv = location.hash.match(/^#\/invite\/(.+)$/);
@@ -1567,10 +1579,10 @@ async function boot() {
   try {
     const signedIn = await S.store.init();
     if (useLocal || signedIn) return afterLogin();
-    $("#loading").remove(); renderAuth();
+    renderAuth();
     S.store.sb.auth.onAuthStateChange((ev, session) => { if (ev === "SIGNED_IN" && currentView === "auth") { S.store.session = session; afterLogin(); } });
   } catch (e) {
-    console.error(e); $("#loading")?.remove();
+    console.error(e); hideLoading();
     app().innerHTML = `<div class="auth-wrap"><div class="auth-card"><div class="big-emoji">🥺</div><h1>Oops</h1><p class="muted">${esc(e.message || "Something went wrong")}</p><button class="btn" onclick="location.reload()">Try again</button></div></div>`;
   }
 }
