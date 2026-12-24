@@ -815,7 +815,7 @@ function renderBook() {
     const act = t.closest("[data-act]")?.dataset.act;
     if (act === "cover") return go("#/");
     if (act === "settings") return openSettings();
-    if (act === "new-recipe") return openEditor(null);
+    if (act === "new-recipe") return openRecipeWriter(null);
     if (act === "new-jar") return openJarEditor(null);
     const ej = t.closest("[data-editjar]"); if (ej) { e.stopPropagation(); return openJarEditor(jarById(ej.dataset.editjar)); }
     const jar = t.closest("[data-jar]");
@@ -917,7 +917,7 @@ function drawRecipe(r, keepScroll) {
   app().onclick = async (e) => {
     const t = e.target, act = t.closest("[data-act]")?.dataset.act;
     if (act === "back") return go("#/book");
-    if (act === "edit") return openEditor(r);
+    if (act === "edit") return openRecipeWriter(r);
     if (act === "cook") return go(`#/r/${r.id}/cook`);
     if (act === "add-photo") return addPhoto(r);
     if (act === "record") return startRecording(r);
@@ -1273,13 +1273,251 @@ function sheet(html, { onClose } = {}) {
   return { el: back.firstElementChild, close };
 }
 
+/* ============================================================
+   BOOK WRITER — write a recipe like on paper, get a flip card
+   ============================================================ */
+const EMOJI_RE = /^(\p{Extended_Pictographic}(?:\uFE0F|\u200D\p{Extended_Pictographic}|\p{Emoji_Modifier})*)\s*/u;
+const HEAD = {
+  ingredients: /^(ingredients?|ingrediants?|what you('ll)? need|you('ll)? need|shopping( list)?|for the [a-z ]+)$/i,
+  steps: /^(steps?|method|directions?|instructions?|how to( make it)?|preparation|recipe)$/i,
+  notes: /^(notes?|tips?|story|about)$/i
+};
+const cleanHead = (l) => l.replace(EMOJI_RE, "").replace(/[:：\-–—~*_#]+$/g, "").replace(/^[\s\-–—~*_#]+/, "").trim();
+function parseMinutes(str) {
+  const m = String(str).match(/(\d+(?:[.,]\d+)?)\s*(h|hr|hrs|hour|hours|m|min|mins|minute|minutes)\b/i);
+  if (!m) return null; const n = parseFloat(m[1].replace(",", ".")); return /^h/i.test(m[2]) ? Math.round(n * 60) : Math.round(n);
+}
+function parseMetaLine(line, out) {
+  const l = line.toLowerCase();
+  const short = line.split(/\s+/).length <= 12;
+  const isMeta = short && /^(serves|servings|makes|for \d|portions|prep|cook|bake|time|total)\b/i.test(line) || (short && /[·|•]/.test(line) && /(serves|prep|cook|min|hour)/i.test(line));
+  if (!isMeta) return false;
+  line.split(/[·|•,;]/).forEach((part) => {
+    const p = part.trim();
+    let m;
+    if ((m = p.match(/(serves|servings|makes|portions|for)\s*:?\s*(\d+)/i))) out.servings = +m[2];
+    else if (/^prep/i.test(p)) { const v = parseMinutes(p); if (v != null) out.prep_min = v; }
+    else if (/^(cook|bake)/i.test(p)) { const v = parseMinutes(p); if (v != null) out.cook_min = v; }
+    else if (/^(time|total)/i.test(p)) { const v = parseMinutes(p); if (v != null && !out.cook_min) out.cook_min = v; }
+  });
+  return true;
+}
+function parseBookText(text) {
+  const out = { title: "", emoji: "", description: "", servings: null, prep_min: 0, cook_min: 0, tags: [], ingredients: [], steps: [] };
+  const lines = String(text || "").split(/\r?\n/);
+  let state = "title", desc = [];
+  for (let raw of lines) {
+    const line = raw.trim(); if (!line) continue;
+    if (state === "title") {
+      const em = line.match(EMOJI_RE); if (em) out.emoji = em[1];
+      out.title = line.replace(EMOJI_RE, "").replace(/^#+\s*/, "").trim(); state = "desc"; continue;
+    }
+    const h = cleanHead(line);
+    if (HEAD.ingredients.test(h)) { state = "ingredients"; continue; }
+    if (HEAD.steps.test(h)) { state = "steps"; continue; }
+    if (HEAD.notes.test(h)) { state = "notes"; continue; }
+    if (/^(#[\p{L}\p{N}_-]+\s*)+$/u.test(line)) { out.tags.push(...line.match(/#[\p{L}\p{N}_-]+/gu).map((t) => t.slice(1))); continue; }
+    if (state !== "steps" && parseMetaLine(line, out)) continue;
+    const numbered = line.match(/^(?:step\s*)?(\d{1,2})\s*[.)\]:-]\s+(.*)$/i);
+    const bullet = /^[-•*◦▪]\s+/.test(line);
+    const startsQty = /^((\d+\s+)?\d+\/\d+|\d*[.,]?\d+|[½⅓⅔¼¾⅛])(\s|[a-z]{1,4}\b)/i.test(line);
+    if (state === "desc" || state === "notes") {
+      if (startsQty || (bullet && state === "desc")) state = "ingredients";
+      else if (numbered) state = "steps";
+      else { desc.push(line); continue; }
+    }
+    if (state === "ingredients" && numbered && !startsQty) state = "steps";
+    if (state === "ingredients") { const ing = parseIngLine(line); if (ing && (ing.name || ing.qty)) out.ingredients.push(ing); continue; }
+    if (state === "steps") {
+      let t = numbered ? numbered[2] : line.replace(/^[-•*◦▪]\s+/, "");
+      let timer = null; const tm = t.match(/\(\s*⏱\s*([^)]+)\)\s*$/);
+      if (tm) { timer = (parseMinutes(tm[1]) ?? parseFloat(tm[1])) || null; t = t.replace(tm[0], "").trim(); }
+      if (t) out.steps.push({ text: t, timer_min: timer });
+    }
+  }
+  out.description = desc.join("\n");
+  return out;
+}
+function recipeToText(r) {
+  const L = [];
+  L.push(`${r.emoji ? r.emoji + " " : ""}${r.title || ""}`);
+  if (r.description) L.push(r.description);
+  const meta = [];
+  if (r.servings) meta.push(`Serves ${r.servings}`);
+  if (r.prep_min) meta.push(`Prep ${r.prep_min} min`);
+  if (r.cook_min) meta.push(`Cook ${r.cook_min} min`);
+  if (meta.length) { L.push(""); L.push(meta.join(" · ")); }
+  if ((r.tags || []).length) L.push(r.tags.map((t) => "#" + t.replace(/\s+/g, "-")).join(" "));
+  const ings = (r.ingredients || []).filter((i) => i.name || i.qty);
+  if (ings.length) { L.push(""); L.push("Ingredients"); ings.forEach((i) => L.push([i.qty, i.unit, i.name].filter(Boolean).join(" "))); }
+  const steps = (r.steps || []).filter((s) => s.text);
+  if (steps.length) {
+    L.push(""); L.push("Steps");
+    steps.forEach((s, k) => L.push(`${k + 1}. ${s.text}${s.timer_min && !detectMinutes(s.text) ? ` (⏱ ${fmtNum(s.timer_min)} min)` : ""}`));
+  }
+  return L.join("\n");
+}
+const BOOK_EXAMPLE = `🍓 Strawberry Pancakes
+fluffy sunday pancakes for two
+
+Serves 2 · Prep 10 min · Cook 15 min
+
+Ingredients
+1 1/2 cups flour
+2 eggs
+1 tbsp honey
+a handful of strawberries
+
+Steps
+1. Whisk everything together
+2. Rest the batter for 5 minutes
+3. Cook on a buttered pan until golden 💕`;
+
+function openBookWriter(r, draft, carriedBlob) {
+  const base = r ? JSON.parse(JSON.stringify(r)) : { title: "", emoji: "", description: "", jar_id: (S.filter !== "all" && S.filter !== "fav") ? S.filter : (S.jars[0]?.id || null), tags: [], prep_min: 0, cook_min: 0, servings: 2, ingredients: [], steps: [], cover_path: null, favorite: false };
+  if (draft) Object.assign(base, { jar_id: draft.jar_id, cover_path: draft.cover_path });
+  const draftKey = "bookDraft:" + (r?.id || "new");
+  let text = draft ? recipeToText(draft) : r ? recipeToText(r) : local.get(draftKey, "");
+  let coverBlob = carriedBlob || null, coverPreview = coverBlob ? URL.createObjectURL(coverBlob) : (base.cover_path ? S.urls[base.cover_path] : null);
+  let font = local.get("bwFont", "hand");
+  local.set("editorMode", "book");
+
+  const el = document.createElement("div"); el.className = "bookw"; document.body.appendChild(el); document.body.style.overflow = "hidden";
+  el.innerHTML = `
+    <div class="bw-top">
+      <button class="icon-btn" data-bw="close" aria-label="Close">✕</button>
+      <div class="bw-title">${r ? "Editing" : "Writing"} in the book ✍️</div>
+      <button class="btn soft small bw-form" data-bw="form" title="Use the form instead">📋 Form</button>
+      <button class="btn small" data-bw="save">${r ? "Save" : "Add to book"} 📖</button>
+    </div>
+    <div class="bw-spread" id="bw-spread">
+      <section class="bpage bpage-write">
+        <div class="bw-headrow">
+          <button class="bw-photo" data-bw="photo" aria-label="Add a photo">${coverPreview ? `<img src="${esc(coverPreview)}" alt="">` : `<span>📷</span><small>photo</small>`}</button>
+          <div class="bw-jars" id="bw-jars"></div>
+        </div>
+        <textarea class="bw-text font-${font}" id="bw-text" spellcheck="true" autocapitalize="sentences" placeholder="${esc(BOOK_EXAMPLE)}">${esc(text)}</textarea>
+        <div class="bw-helpers">
+          <button data-ins="ingredients">＋ Ingredients</button><button data-ins="steps">＋ Steps</button><button data-ins="serves">＋ Serves</button><button data-ins="time">＋ Time</button><button data-ins="tag">＋ #tag</button>
+          <button data-bw="font" class="bw-font" title="Change writing">Aa</button>
+        </div>
+      </section>
+      <section class="bpage bpage-preview">
+        <div class="hand bw-arrow">it becomes this card →</div>
+        <div class="bw-card" id="bw-card"></div>
+        <div class="bw-found" id="bw-found"></div>
+        <div class="bw-tip muted">Tip: first line is the name. Lines with amounts become ingredients, numbered lines become steps. Write "Serves 4 · Prep 10 min" for times.</div>
+      </section>
+    </div>
+    <div class="bw-bottom"><button class="btn soft" data-bw="flip" id="bw-flipbtn">👀 See the card</button></div>`;
+
+  const ta = $("#bw-text", el);
+  let parsed = parseBookText(text), flipTimer, autoFlip = true;
+  const drawJars = () => {
+    $("#bw-jars", el).innerHTML = [{ id: null, name: "No jar", emoji: "∅" }, ...S.jars].map((j) => `<button class="bw-jar ${base.jar_id === j.id ? "sel" : ""}" data-jar="${esc(j.id || "")}" style="--jc:${esc(j.color || "var(--chip)")}">${esc(j.emoji)} ${esc(j.name)}</button>`).join("");
+  };
+  const preview = () => {
+    parsed = parseBookText(ta.value);
+    const temp = { ...base, ...parsed, id: "preview", title: parsed.title || "Your recipe name", emoji: parsed.emoji || base.emoji || "🍳", servings: parsed.servings || base.servings || 2, cover_path: null };
+    const jar = jarById(base.jar_id);
+    const box = $("#bw-card", el);
+    const wasFlipped = box.querySelector(".card")?.classList.contains("flipped");
+    box.innerHTML = cardHTML(temp);
+    const card = box.querySelector(".card"); card.classList.toggle("flipped", !!wasFlipped);
+    if (coverPreview) { const ph = card.querySelector(".card-photo"); ph.querySelector(".emoji")?.remove(); const im = document.createElement("img"); im.src = coverPreview; im.alt = ""; ph.prepend(im); }
+    card.querySelectorAll("button").forEach((b) => (b.tabIndex = -1));
+    const total = (parsed.prep_min || 0) + (parsed.cook_min || 0);
+    $("#bw-found", el).innerHTML = [
+      parsed.title ? `<span class="chip">✓ name</span>` : `<span class="chip warn">✗ name (first line)</span>`,
+      `<span class="chip ${parsed.ingredients.length ? "" : "warn"}">🧂 ${parsed.ingredients.length} ingredient${parsed.ingredients.length === 1 ? "" : "s"}</span>`,
+      `<span class="chip ${parsed.steps.length ? "" : "warn"}">👣 ${parsed.steps.length} step${parsed.steps.length === 1 ? "" : "s"}</span>`,
+      parsed.servings ? `<span class="chip">🍽 serves ${parsed.servings}</span>` : "",
+      total ? `<span class="chip">⏱ ${total} min</span>` : "",
+      parsed.tags.length ? `<span class="chip">#${parsed.tags.map(esc).join(" #")}</span>` : "",
+      jar ? `<span class="chip">${esc(jar.emoji)} ${esc(jar.name)}</span>` : ""
+    ].join("");
+  };
+  drawJars(); preview();
+  // gently flip the preview card back and forth so both sides are visible
+  flipTimer = setInterval(() => { if (!autoFlip) return; const c = $("#bw-card .card", el); if (c) c.classList.toggle("flipped"); }, 3800);
+  $("#bw-card", el).addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); autoFlip = false; $("#bw-card .card", el)?.classList.toggle("flipped"); }, true);
+
+  let saveDraftT;
+  ta.addEventListener("input", () => { preview(); if (!r) { clearTimeout(saveDraftT); saveDraftT = setTimeout(() => local.set(draftKey, ta.value), 400); } });
+  const insert = (snippet) => {
+    const v = ta.value, pos = ta.selectionStart ?? v.length;
+    const before = v.slice(0, pos), after = v.slice(pos);
+    const pre = before && !before.endsWith("\n") ? (snippet.startsWith("\n") ? "" : "\n") : "";
+    ta.value = before + pre + snippet + after; const c = (before + pre + snippet).length;
+    ta.focus(); ta.setSelectionRange(c, c); preview(); if (!r) local.set(draftKey, ta.value);
+  };
+  const close = () => { clearInterval(flipTimer); el.remove(); document.body.style.overflow = ""; document.removeEventListener("keydown", onKey); };
+  const onKey = (e) => { if (e.key === "Escape") tryClose(); };
+  document.addEventListener("keydown", onKey);
+  const tryClose = () => {
+    const changed = ta.value.trim() !== (r ? recipeToText(r) : "").trim();
+    if (r && changed && !confirm("Close without saving your changes?")) return;
+    close(); // new recipes keep their draft automatically
+  };
+  const toBase = () => {
+    const p = parseBookText(ta.value);
+    return { ...base, ...p, emoji: p.emoji || base.emoji || "🍳", servings: p.servings || base.servings || 2,
+      ingredients: p.ingredients, steps: p.steps };
+  };
+
+  el.addEventListener("click", async (e) => {
+    const t = e.target;
+    const ins = t.closest("[data-ins]")?.dataset.ins;
+    if (ins === "ingredients") return insert("\nIngredients\n");
+    if (ins === "steps") return insert("\nSteps\n1. ");
+    if (ins === "serves") return insert("Serves 2 · Prep 10 min · Cook 20 min\n");
+    if (ins === "time") return insert("Prep 10 min · Cook 20 min\n");
+    if (ins === "tag") return insert("#");
+    const jb = t.closest("[data-jar]"); if (jb) { base.jar_id = jb.dataset.jar || null; drawJars(); preview(); playPop(); return; }
+    const a = t.closest("[data-bw]")?.dataset.bw; if (!a) return;
+    if (a === "close") return tryClose();
+    if (a === "font") { font = font === "hand" ? "neat" : "hand"; local.set("bwFont", font); ta.classList.toggle("font-hand", font === "hand"); ta.classList.toggle("font-neat", font === "neat"); return; }
+    if (a === "flip") {
+      const sp = $("#bw-spread", el); sp.classList.toggle("show-preview"); playFlutter();
+      $("#bw-flipbtn", el).textContent = sp.classList.contains("show-preview") ? "✍️ Back to writing" : "👀 See the card";
+      return;
+    }
+    if (a === "photo") {
+      const f = await pickFile(); if (!f) return;
+      coverBlob = await compressImage(f); coverPreview = URL.createObjectURL(coverBlob);
+      $("[data-bw=photo]", el).innerHTML = `<img src="${esc(coverPreview)}" alt="">`; preview(); return;
+    }
+    if (a === "form") { const d = toBase(); close(); local.set("editorMode", "form"); return openEditor(r, d, coverBlob); }
+    if (a === "save") {
+      const d = toBase();
+      if (!d.title) { toast("Write the recipe's name on the first line 💕"); ta.focus(); ta.setSelectionRange(0, 0); return; }
+      const btn = t.closest("[data-bw]"); btn.disabled = true; btn.textContent = "Saving…";
+      try {
+        const oldCover = r?.cover_path;
+        if (coverBlob) d.cover_path = await S.store.uploadFile(coverBlob, "covers");
+        delete d.description_extra;
+        const saved = await S.store.saveRecipe(d);
+        if (oldCover && oldCover !== saved.cover_path && oldCover.startsWith("covers/")) S.store.removeFile(oldCover).catch(() => {});
+        const idx = S.recipes.findIndex((x) => x.id === saved.id); if (idx >= 0) S.recipes[idx] = saved; else S.recipes.unshift(saved);
+        if (!r) local.set(draftKey, "");
+        await refreshUrls(); close(); playFlutter(); toast(r ? "Saved ✨" : "Added to the book 📖💕");
+        if (!r) go("#/r/" + saved.id); else route();
+      } catch (err) { console.error(err); toast("Couldn't save 😢 " + (err.message || "")); btn.disabled = false; btn.textContent = "Try again"; }
+    }
+  });
+  setTimeout(() => { if (!text && matchMedia("(min-width: 760px)").matches) ta.focus(); }, 250);
+}
+function openRecipeWriter(r) { return local.get("editorMode", "book") === "form" ? openEditor(r) : openBookWriter(r); }
+
 /* ---------- recipe editor ---------- */
-function openEditor(r) {
+function openEditor(r, draft, carriedBlob) {
   const isNew = !r;
-  const d = r ? JSON.parse(JSON.stringify(r)) : { title: "", emoji: "🍳", description: "", jar_id: (S.filter !== "all" && S.filter !== "fav") ? S.filter : (S.jars[0]?.id || null), tags: [], prep_min: 0, cook_min: 0, servings: 2, ingredients: [{ qty: "", unit: "", name: "" }], steps: [{ text: "", timer_min: null }], cover_path: null, favorite: false };
-  let coverBlob = null, coverPreview = d.cover_path ? S.urls[d.cover_path] : null;
+  const d = draft ? JSON.parse(JSON.stringify(draft)) : r ? JSON.parse(JSON.stringify(r)) : { title: "", emoji: "🍳", description: "", jar_id: (S.filter !== "all" && S.filter !== "fav") ? S.filter : (S.jars[0]?.id || null), tags: [], prep_min: 0, cook_min: 0, servings: 2, ingredients: [{ qty: "", unit: "", name: "" }], steps: [{ text: "", timer_min: null }], cover_path: null, favorite: false };
+  if (!d.ingredients?.length) d.ingredients = [{ qty: "", unit: "", name: "" }];
+  if (!d.steps?.length) d.steps = [{ text: "", timer_min: null }];
+  let coverBlob = carriedBlob || null, coverPreview = coverBlob ? URL.createObjectURL(coverBlob) : (d.cover_path ? S.urls[d.cover_path] : null);
   const { el, close } = sheet(`
-    <div class="sheet-head"><h2>${isNew ? "New recipe ✍️" : "Edit recipe"}</h2><button class="icon-btn" data-x aria-label="Close">✕</button></div>
+    <div class="sheet-head"><h2>${isNew ? "New recipe ✍️" : "Edit recipe"}</h2><div class="row"><button class="btn soft small" id="ed-book">📖 Write as a page</button><button class="icon-btn" data-x aria-label="Close">✕</button></div></div>
     <div id="ed"></div>
     <div class="sheet-foot"><button class="btn ghost" data-x>Cancel</button><button class="btn" id="ed-save">${isNew ? "Add to book 📖" : "Save changes"}</button></div>`);
   const draw = () => {
@@ -1324,6 +1562,7 @@ function openEditor(r) {
   el.addEventListener("click", async (e) => {
     const t = e.target;
     if (t.closest("[data-x]")) return close();
+    if (t.closest("#ed-book")) { sync(); d.ingredients = d.ingredients.filter((i) => (i.name || "").trim() || (i.qty || "").trim()); d.steps = d.steps.filter((x) => (x.text || "").trim()); close(); return openBookWriter(r, d, coverBlob); }
     if (t.closest("#add-ing")) { sync(); d.ingredients.push({ qty: "", unit: "", name: "" }); draw(); $$("[data-f=qty]", el).pop()?.focus(); return; }
     if (t.closest("#add-step")) { sync(); d.steps.push({ text: "", timer_min: null }); draw(); $$("textarea[data-s]", el).pop()?.focus(); return; }
     const ri = t.closest("[data-rmi]"); if (ri) { sync(); d.ingredients.splice(+ri.dataset.rmi, 1); draw(); return; }
