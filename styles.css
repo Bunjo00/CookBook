@@ -128,8 +128,9 @@ textarea { resize: vertical; min-height: 80px; }
   padding: .7em 1.2em; border-radius: 999px; font-weight: 700;
   box-shadow: var(--shadow); transition: transform .35s cubic-bezier(.2,1.4,.4,1);
   max-width: calc(100vw - 32px); text-align: center;
+  opacity: 0; visibility: hidden; transition: transform .35s cubic-bezier(.2,1.4,.4,1), opacity .25s, visibility .35s;
 }
-#toast.show { transform: translate(-50%, 0); }
+#toast.show { transform: translate(-50%, 0); opacity: 1; visibility: visible; }
 
 /* ============================================================
    AUTH
