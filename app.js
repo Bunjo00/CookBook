@@ -18,6 +18,12 @@ const local = {
 };
 function hideLoading() { const ld = document.getElementById("loading"); if (ld && !ld.dataset.hiding) { ld.dataset.hiding = "1"; ld.style.opacity = 0; ld.style.pointerEvents = "none"; setTimeout(() => ld.remove(), 500); } clearTimeout(window.__bootTimer); }
 let toastTimer;
+function toastUndo(msg, onUndo) {
+  const t = $("#toast"); t.innerHTML = ""; t.append(msg + " ");
+  const b = document.createElement("button"); b.className = "toast-undo"; b.textContent = "Undo";
+  b.onclick = async () => { t.classList.remove("show"); await onUndo(); }; t.append(b); t.classList.add("show");
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove("show"), 6000);
+}
 function toast(msg, ms = 2400) {
   const t = $("#toast"); t.textContent = msg; t.classList.add("show");
   clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove("show"), ms);
@@ -210,7 +216,7 @@ class LocalStore {
       r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
     });
     if (!(await this._all("jars")).length && !(await this._get("kv", "seeded"))) {
-      const seed = [["Sweet Treats", "🍰", "#f7c5cf"], ["Breakfast", "🥞", "#f9dfa8"], ["Cozy Dinners", "🍲", "#cfe3c4"], ["Drinks", "🍵", "#c9dcf0"]];
+      const seed = [["Baking", "🧁", "#f7c5cf"], ["Cooking", "🍳", "#cfe3c4"], ["Breakfast", "🥞", "#f9dfa8"], ["Drinks", "🍵", "#c9dcf0"]];
       for (let i = 0; i < seed.length; i++) await this.saveJar({ name: seed[i][0], emoji: seed[i][1], color: seed[i][2], sort: i + 1 });
       await this._put("kv", "seeded", true);
     }
@@ -230,27 +236,41 @@ class LocalStore {
     for (const r of await this._all("recipes")) if (r.jar_id === id) { r.jar_id = null; await this._put("recipes", r.id, r); }
     await this._del("jars", id);
   }
-  async listRecipes() { return (await this._all("recipes")).sort((a, b) => b.updated_at.localeCompare(a.updated_at)); }
+  async listRecipes() { return (await this._all("recipes")).filter((r) => !r.deleted_at).sort((a, b) => b.updated_at.localeCompare(a.updated_at)); }
   async saveRecipe(r) { r = { created_at: nowISO(), ...r, id: r.id || uid(), updated_at: nowISO() }; await this._put("recipes", r.id, r); return r; }
   async setFavorite(id, fav) { const r = await this._get("recipes", id); if (r) { r.favorite = fav; await this._put("recipes", id, r); } }
-  async deleteRecipe(id) {
-    const r = await this._get("recipes", id); if (r && r.cover_path) await this.removeFile(r.cover_path);
-    for (const m of await this.listMedia(id)) await this.deleteMedia(m);
-    for (const n of await this.listNotes(id)) await this._del("notes", n.id);
-    await this._del("recipes", id);
+  async _mark(store, id, val) { const x = await this._get(store, id); if (x) await this._put(store, id, { ...x, deleted_at: val }); }
+  async deleteRecipe(id) { await this._mark("recipes", id, nowISO()); }
+  async listTrash() {
+    const recipes = (await this._all("recipes")).filter((r) => r.deleted_at);
+    const live = new Set((await this._all("recipes")).filter((r) => !r.deleted_at).map((r) => r.id));
+    const notes = (await this._all("notes")).filter((n) => n.deleted_at && live.has(n.recipe_id));
+    const media = (await this._all("media")).filter((m) => m.deleted_at && live.has(m.recipe_id));
+    return { recipes, notes, media };
   }
-  async listNotes(rid) { return (await this._all("notes")).filter((n) => n.recipe_id === rid).sort((a, b) => a.created_at.localeCompare(b.created_at)); }
+  async restore(kind, id) { await this._mark({ recipe: "recipes", note: "notes", media: "media" }[kind], id, null); }
+  async purge(kind, id) {
+    if (kind === "recipe") {
+      const r = await this._get("recipes", id); if (r?.cover_path) await this.removeFile(r.cover_path);
+      for (const m of (await this._all("media")).filter((m) => m.recipe_id === id)) { await this.removeFile(m.path); await this._del("media", m.id); }
+      for (const n of (await this._all("notes")).filter((n) => n.recipe_id === id)) await this._del("notes", n.id);
+      return this._del("recipes", id);
+    }
+    if (kind === "media") { const m = await this._get("media", id); if (m) await this.removeFile(m.path); return this._del("media", id); }
+    return this._del("notes", id);
+  }
+  async listNotes(rid) { return (await this._all("notes")).filter((n) => n.recipe_id === rid && !n.deleted_at).sort((a, b) => a.created_at.localeCompare(b.created_at)); }
   async addNote(n) { n = { ...n, id: uid(), created_at: nowISO() }; await this._put("notes", n.id, n); return n; }
   async updateNote(id, patch) { const n = await this._get("notes", id); const u = { ...n, ...patch, updated_at: nowISO() }; await this._put("notes", id, u); return u; }
-  async deleteNote(id) { await this._del("notes", id); }
-  async listMedia(rid) { return (await this._all("media")).filter((m) => m.recipe_id === rid).sort((a, b) => a.created_at.localeCompare(b.created_at)); }
+  async deleteNote(id) { await this._mark("notes", id, nowISO()); }
+  async listMedia(rid) { return (await this._all("media")).filter((m) => m.recipe_id === rid && !m.deleted_at).sort((a, b) => a.created_at.localeCompare(b.created_at)); }
   async addMedia(rid, kind, blob, extra = {}) {
     const path = await this.uploadFile(blob, kind);
     const m = { id: uid(), recipe_id: rid, kind, path, caption: "", ...extra, created_at: nowISO() };
     await this._put("media", m.id, m); return m;
   }
   async updateMedia(id, patch) { const m = await this._get("media", id); if (m) await this._put("media", id, { ...m, ...patch }); }
-  async deleteMedia(m) { await this.removeFile(m.path); await this._del("media", m.id); }
+  async deleteMedia(m) { await this._mark("media", m.id, nowISO()); }
   async uploadFile(blob, folder) { const p = `local:${folder}/${uid()}`; await this._put("blobs", p, blob); return p; }
   async removeFile(p) { if (p) await this._del("blobs", p); }
   async urlsFor(paths) {
@@ -304,32 +324,44 @@ class SupaStore {
   async saveSettings(data) { this.ok(await this.sb.from("cb_settings").upsert({ id: 1, data, updated_at: nowISO() })); }
   async listJars() { return this.ok(await this.sb.from("cb_jars").select("*").order("sort").order("created_at")); }
   async saveJar(j) { const row = { ...j }; if (!row.id) delete row.id; return this.ok(await this.sb.from("cb_jars").upsert(row).select().single()); }
-  async deleteJar(id) { const j = this.ok(await this.sb.from("cb_jars").select("image_path").eq("id", id).maybeSingle()); if (j?.image_path) await this.removeFile(j.image_path); this.ok(await this.sb.from("cb_jars").delete().eq("id", id)); }
-  async listRecipes() { return this.ok(await this.sb.from("cb_recipes").select("*").order("updated_at", { ascending: false })); }
+  async deleteJar(id) { const j = this.ok(await this.sb.from("cb_jars").select("image_path").eq("id", id).maybeSingle()); this.ok(await this.sb.from("cb_jars").delete().eq("id", id)); }
+  async listRecipes() { return this.ok(await this.sb.from("cb_recipes").select("*").is("deleted_at", null).order("updated_at", { ascending: false })); }
   async saveRecipe(r) {
     const row = { ...r, updated_at: nowISO() }; if (!row.id) delete row.id;
     delete row.created_by;
     return this.ok(await this.sb.from("cb_recipes").upsert(row).select().single());
   }
   async setFavorite(id, fav) { this.ok(await this.sb.from("cb_recipes").update({ favorite: fav }).eq("id", id)); }
-  async deleteRecipe(id) {
-    const media = await this.listMedia(id);
-    const r = this.ok(await this.sb.from("cb_recipes").select("cover_path").eq("id", id).maybeSingle());
-    const paths = media.map((m) => m.path).concat(r?.cover_path ? [r.cover_path] : []);
-    if (paths.length) await this.sb.storage.from(this.bucket).remove(paths);
-    this.ok(await this.sb.from("cb_recipes").delete().eq("id", id));
+  async deleteRecipe(id) { this.ok(await this.sb.from("cb_recipes").update({ deleted_at: nowISO() }).eq("id", id)); }
+  async listTrash() {
+    const recipes = this.ok(await this.sb.from("cb_recipes").select("*").not("deleted_at", "is", null).order("deleted_at", { ascending: false }));
+    const notes = this.ok(await this.sb.from("cb_notes").select("*, cb_recipes!inner(title, deleted_at)").not("deleted_at", "is", null).is("cb_recipes.deleted_at", null));
+    const media = this.ok(await this.sb.from("cb_media").select("*, cb_recipes!inner(title, deleted_at)").not("deleted_at", "is", null).is("cb_recipes.deleted_at", null));
+    return { recipes, notes, media };
   }
-  async listNotes(rid) { return this.ok(await this.sb.from("cb_notes").select("*").eq("recipe_id", rid).order("created_at")); }
+  async restore(kind, id) { this.ok(await this.sb.from({ recipe: "cb_recipes", note: "cb_notes", media: "cb_media" }[kind]).update({ deleted_at: null }).eq("id", id)); }
+  async purge(kind, id) {
+    if (kind === "recipe") {
+      const media = this.ok(await this.sb.from("cb_media").select("path").eq("recipe_id", id));
+      const r = this.ok(await this.sb.from("cb_recipes").select("cover_path").eq("id", id).maybeSingle());
+      const paths = media.map((m) => m.path).concat(r?.cover_path ? [r.cover_path] : []);
+      if (paths.length) await this.sb.storage.from(this.bucket).remove(paths);
+      return this.ok(await this.sb.from("cb_recipes").delete().eq("id", id));
+    }
+    if (kind === "media") { const m = this.ok(await this.sb.from("cb_media").select("path").eq("id", id).maybeSingle()); if (m?.path) await this.removeFile(m.path); return this.ok(await this.sb.from("cb_media").delete().eq("id", id)); }
+    return this.ok(await this.sb.from("cb_notes").delete().eq("id", id));
+  }
+  async listNotes(rid) { return this.ok(await this.sb.from("cb_notes").select("*").eq("recipe_id", rid).is("deleted_at", null).order("created_at")); }
   async addNote(n) { return this.ok(await this.sb.from("cb_notes").insert(n).select().single()); }
   async updateNote(id, patch) { return this.ok(await this.sb.from("cb_notes").update({ ...patch, updated_at: nowISO() }).eq("id", id).select().single()); }
-  async deleteNote(id) { this.ok(await this.sb.from("cb_notes").delete().eq("id", id)); }
-  async listMedia(rid) { return this.ok(await this.sb.from("cb_media").select("*").eq("recipe_id", rid).order("created_at")); }
+  async deleteNote(id) { this.ok(await this.sb.from("cb_notes").update({ deleted_at: nowISO() }).eq("id", id)); }
+  async listMedia(rid) { return this.ok(await this.sb.from("cb_media").select("*").eq("recipe_id", rid).is("deleted_at", null).order("created_at")); }
   async addMedia(rid, kind, blob, extra = {}) {
     const path = await this.uploadFile(blob, kind);
     return this.ok(await this.sb.from("cb_media").insert({ recipe_id: rid, kind, path, caption: "", ...extra }).select().single());
   }
   async updateMedia(id, patch) { this.ok(await this.sb.from("cb_media").update(patch).eq("id", id)); }
-  async deleteMedia(m) { await this.removeFile(m.path); this.ok(await this.sb.from("cb_media").delete().eq("id", m.id)); }
+  async deleteMedia(m) { this.ok(await this.sb.from("cb_media").update({ deleted_at: nowISO() }).eq("id", m.id)); }
   async uploadFile(blob, folder) {
     const type = (blob.type || "application/octet-stream").split(";")[0];
     const ext = { "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "image/gif": "gif", "audio/webm": "webm", "audio/mp4": "m4a", "audio/ogg": "ogg", "audio/mpeg": "mp3", "audio/wav": "wav" }[type] || "bin";
@@ -360,7 +392,7 @@ const DEFAULT_SETTINGS = {
 const S = {
   store: null, settings: { ...DEFAULT_SETTINGS }, jars: [], recipes: [], urls: {},
   filter: "all", q: "", cardServ: {}, viewServ: {}, checked: {}, flipped: new Set(),
-  introPending: true, lastLoad: 0, pantry: new Set()
+  introPending: true, lastLoad: 0, pantry: new Set(), section: "all"
 };
 const COVER_COLORS = ["#d9828d", "#eab3b5", "#b94a58", "#e9a17a", "#f0d27e", "#efe3cf", "#9db59a", "#4f6b55", "#9fbfe0", "#3f4e73", "#b6a3d4", "#8a5f4f"];
 const RIBBON_COLORS = ["#fff4ea", "#f3cf6f", "#f4a7b5", "#e0566b", "#a9cde8", "#b9d8a6", "#c9b3e6", "#ffffff", "#7b4b3a"];
@@ -951,6 +983,8 @@ function filteredRecipes() {
   const q = S.q.trim().toLowerCase();
   return S.recipes.filter((r) => {
     if (S.filter === "fav" && !r.favorite) return false;
+    if (S.section === "none" && r.jar_id && jarById(r.jar_id)) return false;
+    if (S.section !== "all" && S.section !== "none" && r.jar_id !== S.section) return false;
     if (!q) return true;
     const hay = [r.title, r.description, ...(r.tags || []), ...(r.ingredients || []).map((i) => i.name), ...recipeKeywords(r)].join(" ").toLowerCase();
     return hay.includes(q);
@@ -970,7 +1004,7 @@ function cardHTML(r, badge = "") {
           <button class="card-heart" data-fav="${esc(r.id)}" aria-label="Favorite">${r.favorite ? "💗" : "🤍"}</button></div>
         <div class="card-body">
           <h3 class="card-title">${esc(r.title)}</h3>
-          <div class="card-meta">${total ? `<span class="chip">⏱ ${total} min</span>` : ""}${emo ? `<span class="chip emo">${emo}</span>` : ""}</div>
+          <div class="card-meta">${S.section === "all" && jarById(r.jar_id) ? `<span class="chip">${esc(jarById(r.jar_id).emoji)} ${esc(jarById(r.jar_id).name)}</span>` : ""}${total ? `<span class="chip">⏱ ${total} min</span>` : ""}${emo ? `<span class="chip emo">${emo}</span>` : ""}</div>
         </div>
         <span class="flip-hint">tap to flip ↻</span>
       </div>
@@ -1001,17 +1035,81 @@ function renderCards() {
     const almost = scored.filter((x) => x.sc.missing.length && x.sc.missing.length <= 2 && x.sc.have > 0).sort((a, b) => a.sc.missing.length - b.sc.missing.length);
     const rest = list.length - ready.length - almost.length;
     box.innerHTML = `
-      <div class="list-head"><h2 class="section-title">Ready to cook ✅ <span class="count">${ready.length}</span></h2>${favBtn}</div>
+      <div class="list-head"><h2 class="section-title">${sectionLabel() ? esc(sectionLabel()) + " · " : ""}Ready to cook ✅ <span class="count">${ready.length}</span></h2>${favBtn}</div>
       ${ready.length ? `<div class="cards">${ready.map((x) => cardHTML(x.r, badgeFor(x.r))).join("")}</div>` : empty("🫙", "nothing fully ready yet, pick a few more ingredients")}
       ${almost.length ? `<h2 class="section-title">Almost! missing 1–2 things 🛒 <span class="count">${almost.length}</span></h2><div class="cards">${almost.map((x) => cardHTML(x.r, badgeFor(x.r))).join("")}</div>` : ""}
       ${rest > 0 ? `<div class="muted rest-note">${rest} more recipe${rest === 1 ? "" : "s"} need${rest === 1 ? "s" : ""} other things · <button class="linkish" data-act="clear-pantry">show everything</button></div>` : ""}`;
     return;
   }
-  const label = S.filter === "fav" ? "Favorites 💗" : "All recipes";
+  const label = (sectionLabel() || "All recipes") + (S.filter === "fav" ? " · 💗" : "");
   box.innerHTML = `
     <div class="list-head"><h2 class="section-title">${label} <span class="count">${list.length}</span></h2>${favBtn}</div>
     ${list.length ? `<div class="cards">${list.map((r) => cardHTML(r)).join("")}</div>`
-      : S.q ? empty("🔍", "nothing found… yet!") : S.filter === "fav" ? empty("💗", "tap 🤍 on a recipe to keep it here") : empty("🥄", "this page is waiting for a recipe", true)}`;
+      : S.q ? empty("🔍", "nothing found… yet!") : S.filter === "fav" ? empty("💗", "tap 🤍 on a recipe to keep it here") : empty("🥄", sectionLabel() ? `the ${sectionLabel()} chapter is waiting for its first recipe` : "this page is waiting for a recipe", true)}`;
+}
+/* ---------- sections (chapters of the book) ---------- */
+function sectionLabel() {
+  if (S.section === "all") return "";
+  if (S.section === "none") return "📎 Unsorted";
+  const j = jarById(S.section); return j ? `${j.emoji} ${j.name}` : "";
+}
+function sectionsHTML() {
+  if (S.section !== "all" && S.section !== "none" && !jarById(S.section)) S.section = "all";
+  const count = (id) => S.recipes.filter((r) => r.jar_id === id).length;
+  const unsorted = S.recipes.filter((r) => !r.jar_id || !jarById(r.jar_id)).length;
+  const tab = (key, emoji, name, n, color) => `<button class="sec-tab ${S.section === key ? "on" : ""}" data-sec="${esc(key)}" style="--sc:${esc(color || "var(--accent-soft)")}"><span class="se">${esc(emoji)}</span><span class="sn">${esc(name)}</span>${n ? `<i>${n}</i>` : ""}</button>`;
+  return `<div class="sections"><div class="sec-scroll">
+    ${tab("all", "📖", "Everything", S.recipes.length, "#f3e3d3")}
+    ${S.jars.map((j) => tab(j.id, j.emoji || "🍽️", j.name, count(j.id), j.color)).join("")}
+    ${unsorted && S.jars.length ? tab("none", "📎", "Unsorted", unsorted, "#eee") : ""}
+    <button class="sec-tab edit" data-act="edit-sections" aria-label="Edit sections">✎ <span class="sn">Sections</span></button>
+  </div></div>`;
+}
+function renderSections() { const w = $("#sections"); if (!w) return; const sc = $(".sec-scroll", w)?.scrollLeft || 0; w.innerHTML = sectionsHTML(); const n = $(".sec-scroll", w); if (n) n.scrollLeft = sc; }
+function openSectionsEditor() {
+  const { el, close } = sheet(`
+    <div class="sheet-head"><h2>Sections 📑</h2><button class="icon-btn" data-x aria-label="Close">✕</button></div>
+    <div class="muted" style="font-size:.88rem;margin:-6px 0 12px">Like chapters in the book. Rename them, pick an emoji and color, move them up or down, or add new ones.</div>
+    <div id="sec-list" class="sec-list"></div>
+    <div class="row" style="margin-top:12px"><input class="input" id="sec-new-emoji" value="🍽️" maxlength="4" style="width:60px;text-align:center;font-size:1.2rem"><input class="input grow" id="sec-new" placeholder="New section, e.g. Date Night" maxlength="28"><button class="btn small" id="sec-add">＋ Add</button></div>`, { onClose: () => route() });
+  const draw = () => {
+    $("#sec-list", el).innerHTML = S.jars.map((j, i) => `
+      <div class="sec-row" data-id="${esc(j.id)}" style="--sc:${esc(j.color || "#eee")}">
+        <input class="input se" data-f="emoji" value="${esc(j.emoji || "🍽️")}" maxlength="4" aria-label="Emoji">
+        <input class="input grow" data-f="name" value="${esc(j.name)}" maxlength="28" aria-label="Name">
+        <div class="sec-colors">${JAR_COLORS.map((c) => `<button class="dot ${c === j.color ? "sel" : ""}" data-color="${c}" style="background:${c}" aria-label="Color"></button>`).join("")}</div>
+        <div class="sec-btns"><button data-mv="-1" ${i === 0 ? "disabled" : ""} aria-label="Move up">↑</button><button data-mv="1" ${i === S.jars.length - 1 ? "disabled" : ""} aria-label="Move down">↓</button><button data-del aria-label="Delete">🗑</button></div>
+      </div>`).join("") || `<div class="muted">No sections yet, add one below 💕</div>`;
+  };
+  draw();
+  const save = async (j) => { try { const saved = await S.store.saveJar(j); Object.assign(j, saved); } catch { toast("Couldn't save 😢"); } };
+  let t;
+  el.addEventListener("input", (e) => {
+    const row = e.target.closest(".sec-row"); if (!row || !e.target.dataset.f) return;
+    const j = jarById(row.dataset.id); j[e.target.dataset.f] = e.target.value; clearTimeout(t); t = setTimeout(() => save(j), 500);
+  });
+  el.addEventListener("click", async (e) => {
+    const tg = e.target;
+    if (tg.closest("[data-x]")) return close();
+    const row = tg.closest(".sec-row"); const j = row && jarById(row.dataset.id);
+    const c = tg.closest("[data-color]"); if (c && j) { j.color = c.dataset.color; draw(); return save(j); }
+    const mv = tg.closest("[data-mv]");
+    if (mv && j) {
+      const i = S.jars.indexOf(j), k = i + +mv.dataset.mv; if (k < 0 || k >= S.jars.length) return;
+      [S.jars[i], S.jars[k]] = [S.jars[k], S.jars[i]]; S.jars.forEach((x, n) => (x.sort = n + 1)); draw();
+      for (const x of [S.jars[i], S.jars[k]]) await save(x); return;
+    }
+    if (tg.closest("[data-del]") && j) {
+      const n = S.recipes.filter((r) => r.jar_id === j.id).length;
+      if (!confirm(`Delete the "${j.name}" section?${n ? ` Its ${n} recipe${n > 1 ? "s" : ""} stay in the book, just unsorted.` : ""}`)) return;
+      try { await S.store.deleteJar(j.id); S.jars = S.jars.filter((x) => x.id !== j.id); S.recipes.forEach((r) => { if (r.jar_id === j.id) r.jar_id = null; }); if (S.section === j.id) S.section = "all"; draw(); } catch { toast("Couldn't delete 😢"); }
+      return;
+    }
+    if (tg.closest("#sec-add")) {
+      const name = $("#sec-new", el).value.trim(); if (!name) { toast("Name the section 💕"); return $("#sec-new", el).focus(); }
+      try { const saved = await S.store.saveJar({ name, emoji: $("#sec-new-emoji", el).value.trim() || "🍽️", color: JAR_COLORS[S.jars.length % JAR_COLORS.length], sort: S.jars.length + 1 }); S.jars.push(saved); $("#sec-new", el).value = ""; playPop(); draw(); } catch { toast("Couldn't add 😢"); }
+    }
+  });
 }
 function renderShelf() {
   const shelf = $("#shelf"), sl = shelf?.scrollLeft || 0; const w = $("#pantry"); if (!w) return;
@@ -1029,6 +1127,7 @@ function renderBook() {
     </div>
     <div class="page">
       <div class="greeting">${esc(greeting())}</div>
+      <div id="sections">${sectionsHTML()}</div>
       <div id="pantry">${pantryHTML()}</div>
       <div id="list"></div>
     </div>
@@ -1043,6 +1142,9 @@ function renderBook() {
     if (act === "settings") return openSettings();
     if (act === "timer") return openQuickTimer();
     if (act === "new-recipe") return openRecipeWriter(null);
+    if (act === "edit-sections") return openSectionsEditor();
+    const sec = t.closest("[data-sec]");
+    if (sec) { S.section = sec.dataset.sec; local.set("section", S.section); playFlutter(); renderSections(); return renderCards(); }
     if (act === "fav-toggle") { S.filter = S.filter === "fav" ? "all" : "fav"; playPop(); return renderCards(); }
     if (act === "clear-pantry") { S.pantry.clear(); savePantry(); renderShelf(); return renderCards(); }
     const kw = t.closest("[data-kw]");
@@ -1111,6 +1213,7 @@ function drawRecipe(r, keepScroll) {
         <h1>${esc(r.title)}</h1>
         ${r.description ? `<p class="desc">${esc(r.description)}</p>` : ""}
         <div class="row wrap">
+          ${jar ? `<button class="chip sec-chip" data-gosec="${esc(jar.id)}" style="background:${esc(jar.color || "var(--chip)")};color:#4b3a37">${esc(jar.emoji)} ${esc(jar.name)}</button>` : ""}
           ${byLine(r.created_by) ? `<span class="chip">✍️ added by ${esc(byLine(r.created_by).replace(/^— /, ""))}</span>` : ""}
           ${r.prep_min ? `<span class="chip">🥣 prep ${r.prep_min} min</span>` : ""}
           ${r.cook_min ? `<span class="chip">🔥 cook ${r.cook_min} min</span>` : ""}
@@ -1154,6 +1257,7 @@ function drawRecipe(r, keepScroll) {
     if (act === "back") return go("#/book");
     if (act === "edit") return openRecipeWriter(r);
     if (act === "timer") return openQuickTimer(r.title);
+    const gs = t.closest("[data-gosec]"); if (gs) { S.section = gs.dataset.gosec; local.set("section", S.section); return go("#/book"); }
     if (act === "kw-edit") { R.kwEdit = !R.kwEdit; return drawRecipe(r, true); }
     const kx = t.closest("[data-kwx]"), kr = t.closest("[data-kwr]"), ka = t.closest("[data-kwadd]");
     if (kx || kr || ka) {
@@ -1191,8 +1295,11 @@ async function addPhoto(r) {
   } catch (e) { console.error(e); toast("Couldn't add photo 😢 " + (e.message || "")); }
 }
 async function deleteRecipe(r) {
-  if (!confirm(`Delete "${r.title}" forever? Its photos, notes and voice memos go too.`)) return;
-  try { await S.store.deleteRecipe(r.id); S.recipes = S.recipes.filter((x) => x.id !== r.id); toast("Recipe deleted"); go("#/book"); }
+  if (!confirm(`Move "${r.title}" to Recently deleted? You can bring it back any time from Settings.`)) return;
+  try {
+    await S.store.deleteRecipe(r.id); S.recipes = S.recipes.filter((x) => x.id !== r.id); go("#/book");
+    toastUndo("Moved to Recently deleted 🗑", async () => { await S.store.restore("recipe", r.id); S.recipes.unshift(r); route(); toast("Brought back 💕"); });
+  }
   catch (e) { toast("Couldn't delete 😢"); }
 }
 
@@ -1320,8 +1427,10 @@ function openNoteDesigner(r, note) {
       updateSettings({ notePresets: [...(S.settings.notePresets || []), p] }); activePreset = p.id; toast(`Saved "${name}" to your designs ★`); refresh(); return;
     }
     if (t.closest("#dz-del")) {
-      if (!confirm("Delete this note?")) return;
-      try { await S.store.deleteNote(note.id); R.notes = R.notes.filter((n) => n.id !== note.id); close(); drawRecipe(r, true); } catch { toast("Couldn't delete 😢"); }
+      try {
+        await S.store.deleteNote(note.id); R.notes = R.notes.filter((n) => n.id !== note.id); close(); drawRecipe(r, true);
+        toastUndo("Note moved to Recently deleted", async () => { await S.store.restore("note", note.id); R.notes.push(note); drawRecipe(r, true); });
+      } catch { toast("Couldn't delete 😢"); }
       return;
     }
     if (t.closest("#dz-save")) {
@@ -1363,9 +1472,11 @@ async function togglePlay(id) {
   audioEl.onended = () => { btn.innerHTML = ICON.play; bs.forEach((b) => b.classList.remove("on")); stopAudio(); };
 }
 async function deleteMemo(id, r) {
-  if (!confirm("Delete this voice memo?")) return;
   const m = R.media.find((x) => x.id === id);
-  try { stopAudio(); await S.store.deleteMedia(m); R.media = R.media.filter((x) => x.id !== id); drawRecipe(r, true); } catch { toast("Couldn't delete 😢"); }
+  try {
+    stopAudio(); await S.store.deleteMedia(m); R.media = R.media.filter((x) => x.id !== id); drawRecipe(r, true);
+    toastUndo("Voice memo moved to Recently deleted", async () => { await S.store.restore("media", m.id); R.media.push(m); drawRecipe(r, true); });
+  } catch { toast("Couldn't delete 😢"); }
 }
 async function startRecording(r) {
   const mime = pickAudioMime();
@@ -1413,8 +1524,11 @@ function openLightbox(m, r) {
     if (a === "cap") { const c = prompt("Caption for this photo:", m.caption || ""); if (c == null) return; try { await S.store.updateMedia(m.id, { caption: c }); m.caption = c; close(); drawRecipe(r, true); } catch { toast("Couldn't save 😢"); } }
     if (a === "cover") { try { r.cover_path = m.path; Object.assign(r, await S.store.saveRecipe({ ...r })); toast("New cover photo ⭐"); close(); drawRecipe(r, true); } catch { toast("Couldn't save 😢"); } }
     if (a === "del") {
-      if (!confirm("Delete this photo?")) return;
-      try { if (r.cover_path === m.path) { r.cover_path = null; Object.assign(r, await S.store.saveRecipe({ ...r })); } await S.store.deleteMedia(m); R.media = R.media.filter((x) => x.id !== m.id); close(); drawRecipe(r, true); } catch { toast("Couldn't delete 😢"); }
+      try {
+        if (r.cover_path === m.path) { r.cover_path = null; Object.assign(r, await S.store.saveRecipe({ ...r })); }
+        await S.store.deleteMedia(m); R.media = R.media.filter((x) => x.id !== m.id); close(); drawRecipe(r, true);
+        toastUndo("Photo moved to Recently deleted", async () => { await S.store.restore("media", m.id); R.media.push(m); drawRecipe(r, true); });
+      } catch { toast("Couldn't delete 😢"); }
     }
   };
 }
@@ -1628,7 +1742,7 @@ Steps
 3. Cook on a buttered pan until golden 💕`;
 
 function openBookWriter(r, draft, carriedBlob) {
-  const base = r ? JSON.parse(JSON.stringify(r)) : { title: "", emoji: "", description: "", jar_id: (S.filter !== "all" && S.filter !== "fav") ? S.filter : (S.jars[0]?.id || null), tags: [], prep_min: 0, cook_min: 0, servings: 2, ingredients: [], steps: [], cover_path: null, favorite: false, kw_edits: {} };
+  const base = r ? JSON.parse(JSON.stringify(r)) : { title: "", emoji: "", description: "", jar_id: (jarById(S.section) ? S.section : (S.jars[0]?.id || null)), tags: [], prep_min: 0, cook_min: 0, servings: 2, ingredients: [], steps: [], cover_path: null, favorite: false, kw_edits: {} };
   if (draft) Object.assign(base, { jar_id: draft.jar_id, cover_path: draft.cover_path, kw_edits: draft.kw_edits || base.kw_edits || {} });
   const draftKey = "bookDraft:" + (r?.id || "new");
   let text = draft ? recipeToText(draft) : r ? recipeToText(r) : local.get(draftKey, "");
@@ -1650,7 +1764,7 @@ function openBookWriter(r, draft, carriedBlob) {
       <section class="bpage bpage-write">
         <div class="bw-headrow">
           <button class="bw-photo" data-bw="photo" aria-label="Add a photo">${coverPreview ? `<img src="${esc(coverPreview)}" alt="">` : `<span>📷</span><small>photo</small>`}</button>
-          <div class="bw-hint hand muted">write it like on paper ✨</div>
+          <div class="bw-headcol"><div class="bw-sub" style="margin:0 0 4px">📑 section</div><div class="bw-jars" id="bw-jars"></div></div>
         </div>
         <div class="bw-textwrap">
           <textarea class="bw-text font-${font}" id="bw-text" spellcheck="true" autocapitalize="sentences" placeholder="${esc(BOOK_EXAMPLE)}">${esc(text)}</textarea>
@@ -1682,7 +1796,10 @@ function openBookWriter(r, draft, carriedBlob) {
 
   const ta = $("#bw-text", el);
   let parsed = parseBookText(text), flipTimer, autoFlip = true;
-  const drawJars = () => {};
+  const drawJars = () => {
+    $("#bw-jars", el).innerHTML = S.jars.map((j) => `<button class="bw-jar ${base.jar_id === j.id ? "sel" : ""}" data-wsec="${esc(j.id)}" style="--jc:${esc(j.color || "var(--chip)")}">${esc(j.emoji)} ${esc(j.name)}</button>`).join("")
+      + `<button class="bw-jar ${!base.jar_id ? "sel" : ""}" data-wsec="">📎 none</button>`;
+  };
   const preview = () => {
     parsed = parseBookText(ta.value);
     const temp = { ...base, ...parsed, id: "preview", title: parsed.title || "Your recipe name", emoji: parsed.emoji || base.emoji || "🍳", servings: parsed.servings || base.servings || 2, cover_path: null };
@@ -1925,6 +2042,7 @@ function openBookWriter(r, draft, carriedBlob) {
     if (ins === "serves") return insert("Serves 2 · Prep 10 min · Cook 20 min\n");
     if (ins === "time") return insert("Prep 10 min · Cook 20 min\n");
     if (ins === "tag") return insert("#");
+    const ws = t.closest("[data-wsec]"); if (ws) { base.jar_id = ws.dataset.wsec || null; drawJars(); preview(); playPop(); return; }
     const kx = t.closest("[data-kwx]"), kr = t.closest("[data-kwr]"), ka = t.closest("[data-kwadd]");
     if (kx || kr || ka) {
       const cur = { ...parsed, kw_edits: base.kw_edits || {} }; let ed = cur.kw_edits;
@@ -1957,7 +2075,6 @@ function openBookWriter(r, draft, carriedBlob) {
         const oldCover = r?.cover_path;
         if (coverBlob) d.cover_path = await S.store.uploadFile(coverBlob, "covers");
         const saved = await S.store.saveRecipe(d);
-        if (oldCover && oldCover !== saved.cover_path && oldCover.startsWith("covers/")) S.store.removeFile(oldCover).catch(() => {});
         if (hasPending()) { btn.textContent = "Adding extras…"; await flushPending(saved); }
         const idx = S.recipes.findIndex((x) => x.id === saved.id); if (idx >= 0) S.recipes[idx] = saved; else S.recipes.unshift(saved);
         if (!r) local.set(draftKey, "");
@@ -1973,7 +2090,7 @@ function openRecipeWriter(r) { return local.get("editorMode", "book") === "form"
 /* ---------- recipe editor ---------- */
 function openEditor(r, draft, carriedBlob) {
   const isNew = !r;
-  const d = draft ? JSON.parse(JSON.stringify(draft)) : r ? JSON.parse(JSON.stringify(r)) : { title: "", emoji: "🍳", description: "", jar_id: (S.filter !== "all" && S.filter !== "fav") ? S.filter : (S.jars[0]?.id || null), tags: [], prep_min: 0, cook_min: 0, servings: 2, ingredients: [{ qty: "", unit: "", name: "" }], steps: [{ text: "", timer_min: null }], cover_path: null, favorite: false };
+  const d = draft ? JSON.parse(JSON.stringify(draft)) : r ? JSON.parse(JSON.stringify(r)) : { title: "", emoji: "🍳", description: "", jar_id: (jarById(S.section) ? S.section : (S.jars[0]?.id || null)), tags: [], prep_min: 0, cook_min: 0, servings: 2, ingredients: [{ qty: "", unit: "", name: "" }], steps: [{ text: "", timer_min: null }], cover_path: null, favorite: false };
   if (!d.ingredients?.length) d.ingredients = [{ qty: "", unit: "", name: "" }];
   if (!d.steps?.length) d.steps = [{ text: "", timer_min: null }];
   let coverBlob = carriedBlob || null, coverPreview = coverBlob ? URL.createObjectURL(coverBlob) : (d.cover_path ? S.urls[d.cover_path] : null);
@@ -1988,7 +2105,7 @@ function openEditor(r, draft, carriedBlob) {
         <div class="grow">
           <label class="field"><span>Name</span><input id="ed-title" value="${esc(d.title)}" placeholder="Strawberry pancakes"></label>
           <div class="row"><label class="field" style="width:80px"><span>Emoji</span><input id="ed-emoji" value="${esc(d.emoji)}" maxlength="4" style="text-align:center;font-size:1.3rem"></label>
-          </div>
+          <label class="field grow"><span>Section</span><select id="ed-jar"><option value="">📎 none</option>${S.jars.map((j) => `<option value="${esc(j.id)}" ${j.id === d.jar_id ? "selected" : ""}>${esc(j.emoji)} ${esc(j.name)}</option>`).join("")}</select></label></div>
         </div>
       </div>
       ${coverPreview ? `<div style="margin:-6px 0 12px"><button class="btn ghost small" id="ed-cover-rm">Remove cover photo</button></div>` : ""}
@@ -2013,7 +2130,7 @@ function openEditor(r, draft, carriedBlob) {
   const sync = () => {
     const v = (id) => $("#" + id, el)?.value;
     if (!$("#ed-title", el)) return;
-    d.title = v("ed-title"); d.emoji = v("ed-emoji") || "🍳"; d.description = v("ed-desc");
+    d.title = v("ed-title"); d.emoji = v("ed-emoji") || "🍳"; d.jar_id = v("ed-jar") || null; d.description = v("ed-desc");
     d.prep_min = parseInt(v("ed-prep")) || 0; d.cook_min = parseInt(v("ed-cook")) || 0; d.servings = parseInt(v("ed-serv")) || 1;
     d.tags = v("ed-tags").split(",").map((t) => t.trim().replace(/^#/, "")).filter(Boolean);
     $$("[data-i]", el).forEach((i) => (d.ingredients[+i.dataset.i][i.dataset.f] = i.value));
@@ -2051,7 +2168,6 @@ function openEditor(r, draft, carriedBlob) {
         const oldCover = r?.cover_path;
         if (coverBlob) d.cover_path = await S.store.uploadFile(coverBlob, "covers");
         const saved = await S.store.saveRecipe(d);
-        if (oldCover && oldCover !== saved.cover_path && oldCover.startsWith("covers/")) S.store.removeFile(oldCover).catch(() => {});
         const idx = S.recipes.findIndex((x) => x.id === saved.id);
         if (idx >= 0) S.recipes[idx] = saved; else S.recipes.unshift(saved);
         await refreshUrls(); close(); toast(isNew ? "Added to the book 📖💕" : "Saved ✨");
@@ -2101,10 +2217,40 @@ function openJarEditor(j) {
         const old = j?.image_path;
         if (imgBlob) d.image_path = await S.store.uploadFile(imgBlob, "jars");
         const saved = await S.store.saveJar(d);
-        if (old && old !== saved.image_path) S.store.removeFile(old).catch(() => {});
         const i = S.jars.findIndex((x) => x.id === saved.id); if (i >= 0) S.jars[i] = saved; else S.jars.push(saved);
         await refreshUrls(); close(); toast("Jar saved 🫙"); route();
       } catch (err) { console.error(err); toast("Couldn't save 😢"); }
+    }
+  });
+}
+
+/* ---------- recently deleted ---------- */
+async function openTrash() {
+  const { el, close } = sheet(`
+    <div class="sheet-head"><h2>Recently deleted 🗑</h2><button class="icon-btn" data-x aria-label="Close">✕</button></div>
+    <div class="muted" style="font-size:.88rem;margin:-6px 0 12px">Nothing here is gone. Tap <b>Restore</b> to put it back exactly as it was.</div>
+    <div id="trash"><div class="muted">Loading…</div></div>`, { onClose: () => route() });
+  const draw = async () => {
+    let t; try { t = await S.store.listTrash(); } catch (e) { $("#trash", el).innerHTML = `<div class="muted">Couldn't load 😢</div>`; return; }
+    const title = (x) => x.cb_recipes?.title || recipeById(x.recipe_id)?.title || "a recipe";
+    const row = (kind, id, icon, main, sub) => `<div class="trash-row"><span class="ti">${icon}</span><div class="grow"><b>${esc(main)}</b><div class="muted">${esc(sub)}</div></div><button class="btn small" data-restore="${kind}:${esc(id)}">Restore</button><button class="btn ghost small" data-purge="${kind}:${esc(id)}" title="Delete forever">✕</button></div>`;
+    const items = [
+      ...t.recipes.map((r) => row("recipe", r.id, esc(r.emoji || "🍳"), r.title, `recipe · deleted ${timeAgo(r.deleted_at)}`)),
+      ...t.notes.map((n) => row("note", n.id, "📝", n.body.slice(0, 60), `note on ${title(n)} · ${timeAgo(n.deleted_at)}`)),
+      ...t.media.map((m) => row("media", m.id, m.kind === "voice" ? "🎙️" : "📷", m.caption || (m.kind === "voice" ? "voice memo" : "photo"), `on ${title(m)} · ${timeAgo(m.deleted_at)}`))
+    ];
+    $("#trash", el).innerHTML = items.length ? items.join("") : `<div class="empty"><div class="big">✨</div><span class="hand">nothing deleted, everything is safe</span></div>`;
+  };
+  draw();
+  el.addEventListener("click", async (e) => {
+    if (e.target.closest("[data-x]")) return close();
+    const rs = e.target.closest("[data-restore]");
+    if (rs) { const [k, id] = rs.dataset.restore.split(":"); try { await S.store.restore(k, id); if (k === "recipe") { S.recipes = await S.store.listRecipes(); await refreshUrls(); } toast("Brought back 💕"); draw(); } catch { toast("Couldn't restore 😢"); } return; }
+    const pg = e.target.closest("[data-purge]");
+    if (pg) {
+      const [k, id] = pg.dataset.purge.split(":");
+      if (!confirm("Delete this forever? This one can't be undone.")) return;
+      try { await S.store.purge(k, id); draw(); } catch { toast("Couldn't delete 😢"); }
     }
   });
 }
@@ -2146,6 +2292,9 @@ function openSettings(focus) {
       <div class="settings-row"><span>Timer pop-up alerts</span><button class="btn soft small" id="s-notif">${"Notification" in window && Notification.permission === "granted" ? "On ✓" : "Turn on"}</button></div>
     </div>
 
+    <div class="settings-group"><h3>🗑 Recently deleted</h3>
+      <div class="settings-row"><span class="muted" style="font-weight:600">Deleted recipes, notes, photos and voice memos wait here until you restore them.</span><button class="btn soft small" id="s-trash">Open</button></div>
+    </div>
     <div class="settings-group"><h3>👤 Account</h3>
       ${S.store.kind === "supabase" ? `
         <div class="invite-box">
@@ -2225,14 +2374,15 @@ function openSettings(focus) {
       try { await S.store.setPassword(v); $("#s-pw", el).value = ""; toast("Password changed 🔒"); } catch (e) { toast(friendlyAuthError(e)); }
       return;
     }
+    if (t.closest("#s-trash")) { close(); return openTrash(); }
     if (t.closest("#s-out")) { await S.store.signOut(); close(); location.hash = ""; location.reload(); return; }
     if (t.closest("#s-photo")) {
       const f = await pickFile(); if (!f) return; toast("Uploading… 📷");
-      try { const blob = await compressImage(f, 900); const old = S.settings.coverPhoto; const p = await S.store.uploadFile(blob, "cover"); await refreshUrls([p]); updateSettings({ coverPhoto: p }); if (old) S.store.removeFile(old).catch(() => {}); draw(); }
+      try { const blob = await compressImage(f, 900); const old = S.settings.coverPhoto; const p = await S.store.uploadFile(blob, "cover"); await refreshUrls([p]); updateSettings({ coverPhoto: p }); draw(); }
       catch { toast("Couldn't upload 😢"); }
       return;
     }
-    if (t.closest("#s-photo-rm")) { const old = S.settings.coverPhoto; updateSettings({ coverPhoto: null }); if (old) S.store.removeFile(old).catch(() => {}); return draw(); }
+    if (t.closest("#s-photo-rm")) { const old = S.settings.coverPhoto; updateSettings({ coverPhoto: null }); return draw(); }
   });
 }
 
@@ -2260,6 +2410,7 @@ function injectPaperShapes() {
 }
 async function boot() {
   S.pantry = new Set(local.get("pantry", []));
+  S.section = local.get("section", "all");
   window.__bootTimer = setTimeout(() => {
     if (!document.getElementById("loading")) return;
     hideLoading();
